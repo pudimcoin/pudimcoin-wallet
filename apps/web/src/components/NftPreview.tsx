@@ -17,7 +17,12 @@ function normalizeSafeMediaUrl(uri: string): string | null {
 }
 
 export function getProxiedMediaUrl(uri: string): string | null {
-  const safe = normalizeSafeMediaUrl(uri);
+  const trimmed = uri.trim();
+  if (trimmed.startsWith('ipfs://')) {
+    const cid = trimmed.slice('ipfs://'.length).replace(/^ipfs\//, '').trim();
+    return cid ? `/api/media?url=${encodeURIComponent(`ipfs://${cid}`)}` : null;
+  }
+  const safe = normalizeSafeMediaUrl(trimmed);
   if (!safe) return null;
   return `/api/media?url=${encodeURIComponent(safe)}`;
 }

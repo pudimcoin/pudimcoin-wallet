@@ -4,7 +4,7 @@ import { mkdir, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { MediaHashJobResponse, MediaHashJobStatus } from '@pudimcoin/shared';
-import { fetchSafeExternalMedia, MAX_HASH_BYTES, normalizeExternalMediaUrl } from './media.js';
+import { extractIpfsPath, fetchSafeExternalMedia, MAX_HASH_BYTES, normalizeExternalMediaUrl } from './media.js';
 
 const JOB_TTL_MS = 5 * 60_000;
 const MAX_STORED_JOBS = 200;
@@ -68,11 +68,12 @@ export class MediaHashQueue {
   }
 
   enqueue(rawUrl: string): EnqueueResult {
+    const ipfsPath = extractIpfsPath(rawUrl);
     const parsed = normalizeExternalMediaUrl(rawUrl);
     if (!parsed) {
       return { ok: false, status: 400, code: 'BAD_URL', error: 'URL inválida. Use https://, http:// ou ipfs://.' };
     }
-    const normalizedUrl = parsed.toString();
+    const normalizedUrl = ipfsPath ? `ipfs://${ipfsPath}` : parsed.toString();
 
     const existingId = this.activeUrlToJobId.get(normalizedUrl);
     if (existingId) {

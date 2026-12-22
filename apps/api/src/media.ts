@@ -25,11 +25,24 @@ const ALLOWED_AUDIO_TYPES = new Set([
   'audio/webm',
 ]);
 
-export function normalizeExternalMediaUrl(raw: string): URL | null {
+const IPFS_GATEWAYS = [
+  'https://gateway.pinata.cloud/ipfs/',
+  'https://ipfs.filebase.io/ipfs/',
+  'https://4everland.io/ipfs/',
+  'https://ipfs.io/ipfs/',
+  'https://dweb.link/ipfs/',
+];
+
+export function extractIpfsPath(raw: string): string | null {
   const trimmed = raw.trim();
-  const normalized = trimmed.startsWith('ipfs://')
-    ? `https://ipfs.io/ipfs/${trimmed.slice('ipfs://'.length).replace(/^ipfs\//, '')}`
-    : trimmed;
+  if (!trimmed.startsWith('ipfs://')) return null;
+  const path = trimmed.slice('ipfs://'.length).replace(/^ipfs\//, '').trim();
+  return path.length > 0 ? path : null;
+}
+
+export function normalizeExternalMediaUrl(raw: string): URL | null {
+  const ipfsPath = extractIpfsPath(raw);
+  const normalized = ipfsPath ? `${IPFS_GATEWAYS[0]}${ipfsPath}` : raw.trim();
   try {
     const u = new URL(normalized);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
@@ -93,13 +106,12 @@ async function assertPublicHost(url: URL): Promise<void> {
   }
 }
 
-export async function fetchSafeExternalMedia(
-  rawUrl: string,
+async function fetchSingleSafeUrl(
+  target: URL,
   rangeHeader?: string,
   externalSignal?: AbortSignal,
 ): Promise<Response> {
-  let current = normalizeExternalMediaUrl(rawUrl);
-  if (!current) throw new Error('URL inválida');
+  let current = target;
 
   for (let hop = 0; hop < 4; hop += 1) {
     if (externalSignal?.aborted) throw new Error('Download cancelado');
@@ -138,6 +150,38 @@ export async function fetchSafeExternalMedia(
   }
 
   throw new Error('Excesso de redirecionamentos');
+}
+
+export async function fetchSafeExternalMedia(
+  rawUrl: string,
+  rangeHeader?: string,
+  externalSignal?: AbortSignal,
+): Promise<Response> {
+  const ipfsPath = extractIpfsPath(rawUrl);
+  if (!ipfsPath) {
+    const parsed = normalizeExternalMediaUrl(rawUrl);
+    if (!parsed) throw new Error('URL inválida');
+    return fetchSingleSafeUrl(parsed, rangeHeader, externalSignal);
+  }
+
+  let lastRes: Response | null = null;
+  let lastErr: unknown = null;
+  for (const gw of IPFS_GATEWAYS) {
+    if (externalSignal?.aborted) throw new Error('Download cancelado');
+    const candidate = normalizeExternalMediaUrl(`${gw}${ipfsPath}`);
+    if (!candidate) continue;
+    try {
+      const res = await fetchSingleSafeUrl(candidate, rangeHeader, externalSignal);
+      if (res.ok || res.status === 206) return res;
+      lastRes = res;
+      if (res.status !== 429 && res.status < 500) return res;
+    } catch (err) {
+      if (externalSignal?.aborted) throw err;
+      lastErr = err;
+    }
+  }
+  if (lastRes) return lastRes;
+  throw lastErr instanceof Error ? lastErr : new Error('Nenhum gateway IPFS disponível');
 }
 
 export function isAllowedInlineMime(contentTypeHeader: string | null): string | null {

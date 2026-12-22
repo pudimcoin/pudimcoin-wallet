@@ -155,7 +155,7 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
     try {
       const sha256 = await fetchServerHash(mintUri);
       setMintHash(sha256);
-      setSuccess('SHA-256 calculado pelo servidor e arquivo temporário removido!');
+      setSuccess('SHA-256 calculado pelo servidor!');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao calcular SHA-256 no servidor.');
     }
@@ -340,11 +340,19 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
               </label>
             ) : (
               <p className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-600 dark:border-stone-800 dark:bg-stone-800/50 dark:text-stone-400">
-                O servidor baixa o arquivo temporariamente (limite de <strong>500 MB</strong>), gera a hash SHA-256 e apaga o arquivo em seguida. Acima de 500 MB, gere a hash pelo <strong>Pudimcoin Core</strong>.
+                O servidor baixa o arquivo (limite de <strong>500 MB</strong>) para gerar a hash SHA-256. Acima de 500 MB, crie o NFT pelo <strong>Pudimcoin Core</strong>.
               </p>
             )}
             <div className={mintSource === 'link' ? 'flex gap-2' : ''}>
-              <input className={INPUT_CLASS} placeholder="Link do arquivo (https://... ou ipfs://...)" value={mintUri} onChange={(e) => setMintUri(e.target.value)} />
+              <input
+                className={INPUT_CLASS}
+                placeholder="Link do arquivo (https://... ou ipfs://...)"
+                value={mintUri}
+                onChange={(e) => {
+                  setMintUri(e.target.value);
+                  if (mintSource === 'link') setMintHash('');
+                }}
+              />
               {mintSource === 'link' && (
                 <Button
                   variant="secondary"
@@ -360,10 +368,11 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
               <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{hashProgress}</p>
             )}
             <input
-              className={`${INPUT_CLASS} font-mono text-xs`}
-              placeholder="Hash SHA-256 (64 caracteres hex)"
+              className={`${INPUT_CLASS} bg-stone-50 font-mono text-xs text-stone-600 dark:bg-stone-800/60 dark:text-stone-300`}
+              placeholder="Hash SHA-256 (preenchida automaticamente)"
               value={mintHash}
-              onChange={(e) => setMintHash(e.target.value)}
+              readOnly
+              aria-readonly="true"
             />
             <input
               className={`${INPUT_CLASS} font-mono`}
