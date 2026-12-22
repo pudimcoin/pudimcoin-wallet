@@ -1,0 +1,178 @@
+import { hex } from '@scure/base';
+import { HDKey } from '@scure/bip32';
+import { generateMnemonic, mnemonicToSeedSync, validateMnemonic } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english';
+import * as btc from '@scure/btc-signer';
+import {
+  DUST_THRESHOLD_SATS,
+  getBip84Path,
+  PUDIM_NETWORKS,
+  type PudimNetworkId,
+  type Utxo,
+} from '@pudimcoin/shared';
+
+export interface DerivedAccount {
+  network: PudimNetworkId;
+  path: string;
+  address: string;
+  publicKey: Uint8Array;
+  privateKey: Uint8Array;
+}
+
+export interface BuiltTransaction {
+  rawTxHex: string;
+  feeSats: bigint;
+  changeSats: bigint;
+  inputCount: number;
+}
+
+export function createMnemonic(words: 12 | 24 = 12): string {
+  return generateMnemonic(wordlist, words === 24 ? 256 : 128);
+}
+
+export function normalizeMnemonic(input: string): string {
+  return input.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function isValidMnemonic(mnemonic: string): boolean {
+  return validateMnemonic(normalizeMnemonic(mnemonic), wordlist);
+}
+
+export function deriveAccount(mnemonic: string, network: PudimNetworkId, index = 0): DerivedAccount {
+  const seed = mnemonicToSeedSync(normalizeMnemonic(mnemonic));
+  const master = HDKey.fromMasterSeed(seed);
+  const path = getBip84Path(network, index);
+  const child = master.derive(path);
+  if (!child.privateKey || !child.publicKey) {
+    throw new Error('Failed to derive BIP84 keypair');
+  }
+  const payment = btc.p2wpkh(child.publicKey, PUDIM_NETWORKS[network]);
+  if (!payment.address) {
+    throw new Error('Failed to derive Bech32 address');
+  }
+  return {
+    network,
+    path,
+    address: payment.address,
+    publicKey: child.publicKey,
+    privateKey: child.privateKey,
+  };
+}
+
+export function isValidPudimAddress(address: string, network: PudimNetworkId): boolean {
+  try {
+    btc.Address(PUDIM_NETWORKS[network]).decode(address.trim());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function estimateVbytes(inputs: number, outputs: number): bigint {
+  // P2WPKH input ~68 vB, output ~31 vB, tx overhead ~11 vB.
+  return BigInt(11 + inputs * 68 + outputs * 31);
+}
+
+export function selectSpendableUtxos(utxos: Utxo[]): Utxo[] {
+  // Never spend protected asset UTXOs, unconfirmed coins, or immature coinbases.
+  return utxos
+    .filter((u) => !u.isAssetProtected && u.confirmations > 0 && u.mature)
+    .sort((a, b) => {
+      const diff = BigInt(a.valueSats) - BigInt(b.valueSats);
+      return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+    });
+}
+
+export function buildAndSignP2wpkhTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  toAddress: string;
+  amountSats: bigint;
+  feeRateSatPerVbyte: number;
+  sendAll?: boolean;
+}): BuiltTransaction {
+  const { account, toAddress, feeRateSatPerVbyte, sendAll = false } = params;
+  const network = PUDIM_NETWORKS[account.network];
+  const feeRate = BigInt(Math.max(1, Math.ceil(feeRateSatPerVbyte)));
+
+  if (!isValidPudimAddress(toAddress, account.network)) {
+    throw new Error('Endereço Pudimcoin inválido para esta rede.');
+  }
+
+  const spendable = selectSpendableUtxos(params.utxos);
+  if (spendable.length === 0) {
+    throw new Error('Nenhum saldo disponível para envio.');
+  }
+
+  let selected: Utxo[] = [];
+  let totalIn = 0n;
+  let feeSats = 0n;
+  let sendAmount = params.amountSats;
+  let changeSats = 0n;
+
+  if (sendAll) {
+    selected = spendable;
+    totalIn = selected.reduce((acc, u) => acc + BigInt(u.valueSats), 0n);
+    feeSats = estimateVbytes(selected.length, 1) * feeRate;
+    sendAmount = totalIn - feeSats;
+    if (sendAmount < DUST_THRESHOLD_SATS) {
+      throw new Error('Saldo insuficiente para cobrir a taxa da rede.');
+    }
+  } else {
+    if (sendAmount < DUST_THRESHOLD_SATS) {
+      throw new Error('Valor mínimo de envio: 0,00005460 PUDIM.');
+    }
+    for (const u of spendable) {
+      selected.push(u);
+      totalIn += BigInt(u.valueSats);
+      const feeWithChange = estimateVbytes(selected.length, 2) * feeRate;
+      const feeNoChange = estimateVbytes(selected.length, 1) * feeRate;
+      if (totalIn >= sendAmount + feeWithChange) {
+        feeSats = feeWithChange;
+        changeSats = totalIn - sendAmount - feeWithChange;
+        if (changeSats < DUST_THRESHOLD_SATS) {
+          feeSats = totalIn - sendAmount;
+          changeSats = 0n;
+        }
+        break;
+      }
+      if (totalIn >= sendAmount + feeNoChange) {
+        feeSats = totalIn - sendAmount;
+        changeSats = 0n;
+        break;
+      }
+    }
+    if (feeSats === 0n) {
+      throw new Error('Saldo insuficiente (incluindo a taxa estimada da rede).');
+    }
+  }
+
+  const tx = new btc.Transaction();
+  const senderScript = btc.p2wpkh(account.publicKey, network).script;
+
+  for (const u of selected) {
+    tx.addInput({
+      txid: hex.decode(u.txid),
+      index: u.vout,
+      witnessUtxo: {
+        script: senderScript,
+        amount: BigInt(u.valueSats),
+      },
+    });
+  }
+
+  tx.addOutputAddress(toAddress.trim(), sendAmount, network);
+  if (changeSats >= DUST_THRESHOLD_SATS) {
+    tx.addOutputAddress(account.address, changeSats, network);
+  }
+
+  tx.sign(account.privateKey);
+  tx.finalize();
+
+  return {
+    rawTxHex: hex.encode(tx.extract()),
+    feeSats,
+    changeSats,
+    inputCount: selected.length,
+  };
+}

@@ -1,0 +1,64 @@
+import {
+  BalanceResponseSchema,
+  BroadcastResponseSchema,
+  HistoryResponseSchema,
+  ResolveHandleResponseSchema,
+  StatusResponseSchema,
+  UtxosResponseSchema,
+  type BalanceResponse,
+  type BroadcastResponse,
+  type HistoryResponse,
+  type ResolveHandleResponse,
+  type StatusResponse,
+  type UtxosResponse,
+} from '@pudimcoin/shared';
+
+const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '/api';
+
+async function requestJson<T>(
+  path: string,
+  schema: { parse: (data: unknown) => T },
+  init?: RequestInit,
+): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      'content-type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data: unknown = await res.json().catch(() => ({ error: 'Resposta inválida do servidor.' }));
+  if (!res.ok) {
+    const errMsg =
+      typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : `Erro HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+  return schema.parse(data);
+}
+
+export const walletApi = {
+  getStatus(): Promise<StatusResponse> {
+    return requestJson('/status', StatusResponseSchema);
+  },
+  getBalance(address: string): Promise<BalanceResponse> {
+    return requestJson(`/address/${encodeURIComponent(address)}/balance`, BalanceResponseSchema);
+  },
+  getUtxos(address: string): Promise<UtxosResponse> {
+    return requestJson(`/address/${encodeURIComponent(address)}/utxos`, UtxosResponseSchema);
+  },
+  getHistory(address: string): Promise<HistoryResponse> {
+    return requestJson(`/address/${encodeURIComponent(address)}/history`, HistoryResponseSchema);
+  },
+  resolveHandle(handle: string): Promise<ResolveHandleResponse> {
+    const norm = handle.trim().replace(/^@/, '').toLowerCase();
+    return requestJson(`/handle/${encodeURIComponent(norm)}`, ResolveHandleResponseSchema);
+  },
+  broadcast(rawTxHex: string): Promise<BroadcastResponse> {
+    return requestJson('/tx/broadcast', BroadcastResponseSchema, {
+      method: 'POST',
+      body: JSON.stringify({ rawTxHex }),
+    });
+  },
+};

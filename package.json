@@ -1,0 +1,20 @@
+{
+  "name": "pudimcoin-wallet",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @pudimcoin/shared && npm run build -w @pudimcoin/api && npm run build -w @pudimcoin/web",
+    "typecheck": "npm run typecheck -w @pudimcoin/shared && npm run typecheck -w @pudimcoin/api && npm run typecheck -w @pudimcoin/web",
+    "dev:api": "npm run dev -w @pudimcoin/api",
+    "dev:web": "npm run dev -w @pudimcoin/web",
+    "test": "npm test -w @pudimcoin/shared && npm test -w @pudimcoin/web"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
