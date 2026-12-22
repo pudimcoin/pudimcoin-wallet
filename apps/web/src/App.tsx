@@ -187,7 +187,24 @@ export function App() {
     void refreshWallet();
 
     let source: EventSource | null = null;
+    let fallbackTimer: ReturnType<typeof setInterval> | null = null;
+    const stopFallback = () => {
+      if (fallbackTimer) {
+        clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+    const startFallback = () => {
+      if (fallbackTimer || document.hidden) return;
+      fallbackTimer = setInterval(() => {
+        if (!document.hidden) {
+          void refreshWallet();
+          void refreshStatus();
+        }
+      }, 30_000);
+    };
     const closeStream = () => {
+      stopFallback();
       if (source) {
         source.close();
         source = null;
@@ -196,6 +213,12 @@ export function App() {
     const openStream = () => {
       if (document.hidden || source) return;
       source = new EventSource(`/api/address/${encodeURIComponent(account.address)}/events`);
+      source.onopen = () => {
+        stopFallback();
+      };
+      source.onerror = () => {
+        startFallback();
+      };
       source.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data as string) as

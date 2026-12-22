@@ -4,11 +4,16 @@ export type WalletEvent =
   | { type: 'block'; nodeHeight: number; indexedHeight: number }
   | { type: 'address_update'; reason: 'block' | 'mempool' | 'broadcast' };
 
+export type SubscribeResult = 'ok' | 'global_limit' | 'address_limit';
+
 export class WalletEventHub {
   private readonly listeners = new Map<string, Set<ServerResponse>>();
   private totalConnections = 0;
 
-  constructor(private readonly maxConnections = 500) {}
+  constructor(
+    private readonly maxConnections = 1000,
+    private readonly maxPerAddress = 5,
+  ) {}
 
   get size(): number {
     return this.totalConnections;
@@ -23,16 +28,17 @@ export class WalletEventHub {
     return Boolean(set && set.size > 0);
   }
 
-  subscribe(address: string, res: ServerResponse): boolean {
-    if (this.totalConnections >= this.maxConnections) return false;
+  subscribe(address: string, res: ServerResponse): SubscribeResult {
+    if (this.totalConnections >= this.maxConnections) return 'global_limit';
     let set = this.listeners.get(address);
+    if (set && set.size >= this.maxPerAddress) return 'address_limit';
     if (!set) {
       set = new Set();
       this.listeners.set(address, set);
     }
     set.add(res);
     this.totalConnections += 1;
-    return true;
+    return 'ok';
   }
 
   unsubscribe(address: string, res: ServerResponse): void {

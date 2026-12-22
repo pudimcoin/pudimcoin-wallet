@@ -120,9 +120,18 @@ export function registerRoutes(
 
     reply.hijack();
     const res = reply.raw;
-    if (!events.subscribe(address, res)) {
-      res.writeHead(503, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Too many active event streams', code: 'SSE_LIMIT' }));
+    const subResult = events.subscribe(address, res);
+    if (subResult !== 'ok') {
+      const isAddr = subResult === 'address_limit';
+      res.writeHead(isAddr ? 429 : 503, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: isAddr
+            ? 'Too many active streams for this address'
+            : 'Too many active event streams',
+          code: isAddr ? 'SSE_ADDRESS_LIMIT' : 'SSE_LIMIT',
+        }),
+      );
       return;
     }
 

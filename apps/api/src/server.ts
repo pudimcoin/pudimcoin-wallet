@@ -40,7 +40,7 @@ async function main(): Promise<void> {
   });
 
   const rpc = new PudimRpcClient(env.PUDIM_RPC_URL, env.PUDIM_RPC_USER, env.PUDIM_RPC_PASS);
-  const events = new WalletEventHub(500);
+  const events = new WalletEventHub(env.MAX_SSE_CONNECTIONS, env.MAX_SSE_PER_ADDRESS);
   const indexer = new ChainIndexer(env.SQLITE_PATH, rpc, env.INDEXER_INTERVAL_MS, events);
   indexer.start();
 
