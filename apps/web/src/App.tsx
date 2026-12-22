@@ -105,6 +105,8 @@ export function App() {
   const [deleteConfirm, setDeleteConfirm] = useState(false);
 
   const lastActivityRef = useRef<number>(Date.now());
+  const walletInFlightRef = useRef(false);
+  const statusInFlightRef = useRef(false);
 
   const toggleTheme = useCallback(() => {
     setDarkMode((prev) => {
@@ -131,6 +133,8 @@ export function App() {
   }, []);
 
   const refreshStatus = useCallback(async () => {
+    if (statusInFlightRef.current) return;
+    statusInFlightRef.current = true;
     try {
       const s = await walletApi.getStatus();
       setStatus(s);
@@ -138,17 +142,29 @@ export function App() {
       setStatusError(null);
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'API indisponível');
+    } finally {
+      statusInFlightRef.current = false;
     }
   }, []);
 
   useEffect(() => {
     void refreshStatus();
-    const t = setInterval(() => void refreshStatus(), 20_000);
-    return () => clearInterval(t);
+    const tick = () => {
+      if (!document.hidden) void refreshStatus();
+    };
+    const t = setInterval(tick, 15_000);
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('online', tick);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('online', tick);
+    };
   }, [refreshStatus]);
 
   const refreshWallet = useCallback(async () => {
-    if (!account) return;
+    if (!account || walletInFlightRef.current) return;
+    walletInFlightRef.current = true;
     setSyncingWallet(true);
     try {
       const [bal, utxoRes, histRes] = await Promise.all([
@@ -163,6 +179,7 @@ export function App() {
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : 'Erro ao atualizar carteira');
     } finally {
+      walletInFlightRef.current = false;
       setSyncingWallet(false);
     }
   }, [account]);
@@ -170,8 +187,19 @@ export function App() {
   useEffect(() => {
     if (!account) return;
     void refreshWallet();
-    const t = setInterval(() => void refreshWallet(), 15_000);
-    return () => clearInterval(t);
+    const tick = () => {
+      if (!document.hidden) void refreshWallet();
+    };
+    const t = setInterval(tick, 8_000);
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('focus', tick);
+    window.addEventListener('online', tick);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('focus', tick);
+      window.removeEventListener('online', tick);
+    };
   }, [account, refreshWallet]);
 
   useEffect(() => {
