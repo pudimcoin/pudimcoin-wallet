@@ -10,6 +10,7 @@ import {
   History as HistoryIcon,
   Home,
   KeyRound,
+  LayoutGrid,
   Lock,
   Moon,
   RefreshCw,
@@ -109,6 +110,7 @@ export function App() {
   const [revealedWords, setRevealedWords] = useState<string[] | null>(null);
   const [revealError, setRevealError] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const lastActivityRef = useRef<number>(Date.now());
   const walletInFlightRef = useRef(false);
@@ -702,15 +704,24 @@ export function App() {
     );
   }
 
-  const navItems: Array<{ id: TabId; label: string; icon: typeof Home; badge?: number }> = [
+  const desktopNavItems: Array<{ id: TabId; label: string; icon: typeof Home; badge?: number }> = [
     { id: 'home', label: 'Início', icon: Home },
     { id: 'send', label: 'Enviar', icon: ArrowUpRight },
     { id: 'receive', label: 'Receber', icon: ArrowDownLeft },
     { id: 'handles', label: 'Handle', icon: AtSign, badge: handleState?.incomingOffers.length ?? 0 },
     { id: 'profiles', label: 'Perfis', icon: User },
     { id: 'history', label: 'Histórico', icon: HistoryIcon },
-    { id: 'settings', label: 'Ajustes', icon: Settings },
   ];
+
+  const mobileMainItems: Array<{ id: TabId; label: string; icon: typeof Home }> = [
+    { id: 'home', label: 'Início', icon: Home },
+    { id: 'send', label: 'Enviar', icon: ArrowUpRight },
+    { id: 'receive', label: 'Receber', icon: ArrowDownLeft },
+    { id: 'history', label: 'Histórico', icon: HistoryIcon },
+  ];
+
+  const moreActive = tab === 'profiles' || tab === 'handles';
+  const incomingCount = handleState?.incomingOffers.length ?? 0;
 
   const spendableSats = balance?.spendableSats ?? '0';
   const unconfirmedSats = BigInt(balance?.unconfirmedSats ?? '0');
@@ -730,18 +741,29 @@ export function App() {
           </div>
         </div>
         <div className="flex items-center gap-1">
-          {themeButton}
-          <Button variant="ghost" onClick={() => void refreshWallet()} title="Atualizar">
+          <Button variant="ghost" onClick={() => void refreshWallet()} title="Atualizar" aria-label="Atualizar">
             <RefreshCw className={`h-4 w-4 ${syncingWallet ? 'animate-spin' : ''}`} />
           </Button>
-          <Button variant="ghost" onClick={lockWallet} title="Bloquear">
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setMoreOpen(false);
+              setTab('settings');
+            }}
+            title="Configurações"
+            aria-label="Configurações"
+            className={tab === 'settings' ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300' : ''}
+          >
+            <Settings className="h-4 w-4" />
+          </Button>
+          <Button variant="ghost" onClick={lockWallet} title="Bloquear" aria-label="Bloquear">
             <Lock className="h-4 w-4" />
           </Button>
         </div>
       </header>
 
       <nav className="hidden flex-wrap justify-center gap-1 border-b border-stone-200 bg-white px-3 py-2 sm:flex dark:border-stone-800 dark:bg-stone-900">
-        {navItems.map(({ id, label, icon: Icon, badge }) => (
+        {desktopNavItems.map(({ id, label, icon: Icon, badge }) => (
           <button
             key={id}
             onClick={() => setTab(id)}
@@ -840,16 +862,6 @@ export function App() {
                 <Button fullWidth variant="secondary" onClick={() => setTab('receive')}>
                   <ArrowDownLeft className="h-4 w-4" />
                   Receber
-                </Button>
-              </div>
-              <div className="mt-2.5 grid grid-cols-2 gap-3 sm:hidden">
-                <Button fullWidth variant="secondary" onClick={() => setTab('handles')}>
-                  <AtSign className="h-4 w-4" />
-                  {handleState?.incomingOffers.length ? `Handle (${handleState.incomingOffers.length})` : 'Handle'}
-                </Button>
-                <Button fullWidth variant="secondary" onClick={() => setTab('profiles')}>
-                  <User className="h-4 w-4" />
-                  Perfis
                 </Button>
               </div>
             </Card>
@@ -1178,21 +1190,83 @@ export function App() {
         )}
       </main>
 
-      <nav className="safe-pb fixed right-0 bottom-0 left-0 z-10 grid grid-cols-5 border-t border-stone-200 bg-white/95 px-2 pt-2 backdrop-blur sm:hidden dark:border-stone-800 dark:bg-stone-900/95">
-        {navItems
-          .filter((i) => i.id !== 'handles' && i.id !== 'profiles')
-          .map(({ id, label, icon: Icon }) => (
+      {moreOpen && (
+        <div
+          className="fixed inset-0 z-20 bg-black/30 backdrop-blur-[1px] sm:hidden"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            className="safe-pb absolute right-0 bottom-0 left-0 space-y-2 rounded-t-2xl border-t border-stone-200 bg-white p-4 shadow-xl dark:border-stone-800 dark:bg-stone-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="px-1 text-xs font-semibold text-stone-500 dark:text-stone-400">Mais opções</p>
             <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] font-medium ${
-                tab === id ? 'text-amber-700 dark:text-amber-400' : 'text-stone-500 dark:text-stone-400'
+              onClick={() => {
+                setTab('profiles');
+                setMoreOpen(false);
+              }}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium ${
+                tab === 'profiles'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                  : 'bg-stone-50 text-stone-900 hover:bg-stone-100 dark:bg-stone-800 dark:text-stone-100'
               }`}
             >
-              <Icon className="h-5 w-5" />
-              {label}
+              <User className="h-5 w-5" />
+              Perfis e busca de usuários
             </button>
-          ))}
+            <button
+              onClick={() => {
+                setTab('handles');
+                setMoreOpen(false);
+              }}
+              className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium ${
+                tab === 'handles'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                  : 'bg-stone-50 text-stone-900 hover:bg-stone-100 dark:bg-stone-800 dark:text-stone-100'
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <AtSign className="h-5 w-5" />
+                Meu @handle
+              </span>
+              {incomingCount > 0 && (
+                <span className="rounded-full bg-amber-600 px-2 py-0.5 text-xs font-bold text-white">
+                  {incomingCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <nav className="safe-pb fixed right-0 bottom-0 left-0 z-10 grid grid-cols-5 border-t border-stone-200 bg-white/95 px-2 pt-2 backdrop-blur sm:hidden dark:border-stone-800 dark:bg-stone-900/95">
+        {mobileMainItems.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            onClick={() => {
+              setMoreOpen(false);
+              setTab(id);
+            }}
+            className={`flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] font-medium ${
+              tab === id ? 'text-amber-700 dark:text-amber-400' : 'text-stone-500 dark:text-stone-400'
+            }`}
+          >
+            <Icon className="h-5 w-5" />
+            {label}
+          </button>
+        ))}
+        <button
+          onClick={() => setMoreOpen((v) => !v)}
+          className={`relative flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] font-medium ${
+            moreActive || moreOpen ? 'text-amber-700 dark:text-amber-400' : 'text-stone-500 dark:text-stone-400'
+          }`}
+        >
+          <LayoutGrid className="h-5 w-5" />
+          Mais
+          {incomingCount > 0 && (
+            <span className="absolute top-0.5 right-3 h-2 w-2 rounded-full bg-amber-600" />
+          )}
+        </button>
       </nav>
     </div>
   );
