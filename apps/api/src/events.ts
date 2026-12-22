@@ -12,7 +12,7 @@ export class WalletEventHub {
 
   constructor(
     private readonly maxConnections = 1000,
-    private readonly maxPerAddress = 5,
+    private readonly maxPerAddress = 20,
   ) {}
 
   get size(): number {

@@ -13,7 +13,7 @@ const EnvSchema = z.object({
   INDEXER_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(3000),
   RATE_LIMIT_MAX: z.coerce.number().int().min(10).max(10000).default(120),
   MAX_SSE_CONNECTIONS: z.coerce.number().int().min(10).max(50000).default(1000),
-  MAX_SSE_PER_ADDRESS: z.coerce.number().int().min(1).max(50).default(5),
+  MAX_SSE_PER_ADDRESS: z.coerce.number().int().min(1).max(50).default(20),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;

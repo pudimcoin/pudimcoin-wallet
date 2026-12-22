@@ -16,7 +16,7 @@ services:
       INDEXER_INTERVAL_MS: ${INDEXER_INTERVAL_MS:-3000}
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-120}
       MAX_SSE_CONNECTIONS: ${MAX_SSE_CONNECTIONS:-1000}
-      MAX_SSE_PER_ADDRESS: ${MAX_SSE_PER_ADDRESS:-5}
+      MAX_SSE_PER_ADDRESS: ${MAX_SSE_PER_ADDRESS:-20}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
