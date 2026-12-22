@@ -6,6 +6,7 @@ import rateLimit from '@fastify/rate-limit';
 import { MAX_MEDIA_BYTES } from './media.js';
 import { loadEnv } from './env.js';
 import { WalletEventHub } from './events.js';
+import { MediaHashQueue } from './hashQueue.js';
 import { ChainIndexer } from './indexer.js';
 import { registerRoutes } from './routes.js';
 import { PudimRpcClient } from './rpc.js';
@@ -50,10 +51,11 @@ async function main(): Promise<void> {
 
   const rpc = new PudimRpcClient(env.PUDIM_RPC_URL, env.PUDIM_RPC_USER, env.PUDIM_RPC_PASS);
   const events = new WalletEventHub(env.MAX_SSE_CONNECTIONS, env.MAX_SSE_PER_ADDRESS);
+  const hashQueue = new MediaHashQueue(env.HASH_QUEUE_CONCURRENCY, env.HASH_QUEUE_MAX_PENDING);
   const indexer = new ChainIndexer(env.SQLITE_PATH, rpc, env.INDEXER_INTERVAL_MS, events);
   indexer.start();
 
-  registerRoutes(app, env, rpc, indexer, events);
+  registerRoutes(app, env, rpc, indexer, events, hashQueue);
 
   app.setErrorHandler((err, _req, reply) => {
     app.log.error(err);
@@ -62,6 +64,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     indexer.stop();
+    await hashQueue.shutdown();
     await app.close();
     process.exit(0);
   };

@@ -217,6 +217,24 @@ export const MediaUploadResponseSchema = z.object({
   sizeBytes: z.number().int().nonnegative(),
 });
 
+export const MediaHashRequestSchema = z.object({
+  url: z.string().trim().min(8).max(500),
+});
+
+export const MediaHashJobStatusSchema = z.enum(['queued', 'downloading', 'done', 'error']);
+
+export const MediaHashJobResponseSchema = z.object({
+  jobId: z.string().min(8).max(64),
+  status: MediaHashJobStatusSchema,
+  position: z.number().int().nonnegative(),
+  bytesRead: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative().nullable(),
+  sha256: HexHashSchema.nullable(),
+  sizeBytes: z.number().int().nonnegative().nullable(),
+  error: z.string().nullable(),
+  errorCode: z.string().nullable(),
+});
+
 export const ApiErrorSchema = z.object({
   error: z.string(),
   code: z.string().optional(),
@@ -243,3 +261,6 @@ export type MarketListingItem = z.infer<typeof MarketListingItemSchema>;
 export type MyNftsResponse = z.infer<typeof MyNftsResponseSchema>;
 export type MarketListingsResponse = z.infer<typeof MarketListingsResponseSchema>;
 export type MediaUploadResponse = z.infer<typeof MediaUploadResponseSchema>;
+export type MediaHashRequest = z.infer<typeof MediaHashRequestSchema>;
+export type MediaHashJobStatus = z.infer<typeof MediaHashJobStatusSchema>;
+export type MediaHashJobResponse = z.infer<typeof MediaHashJobResponseSchema>;

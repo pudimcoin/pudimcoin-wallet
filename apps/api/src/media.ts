@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 
 export const MAX_MEDIA_BYTES = 200 * 1024 * 1024; // 200 MB
+export const MAX_HASH_BYTES = 500 * 1024 * 1024; // 500 MB
 
 const ALLOWED_IMAGE_TYPES = new Set([
   'image/png',
@@ -95,13 +96,17 @@ async function assertPublicHost(url: URL): Promise<void> {
 export async function fetchSafeExternalMedia(
   rawUrl: string,
   rangeHeader?: string,
+  externalSignal?: AbortSignal,
 ): Promise<Response> {
   let current = normalizeExternalMediaUrl(rawUrl);
   if (!current) throw new Error('URL inválida');
 
   for (let hop = 0; hop < 4; hop += 1) {
+    if (externalSignal?.aborted) throw new Error('Download cancelado');
     await assertPublicHost(current);
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), 15_000);
     const headers: Record<string, string> = {
       'user-agent': 'PudimcoinWallet/1.0',
@@ -121,6 +126,7 @@ export async function fetchSafeExternalMedia(
     }
 
     if (res.status >= 300 && res.status < 400) {
+      externalSignal?.removeEventListener('abort', onExternalAbort);
       const loc = res.headers.get('location');
       if (!loc) throw new Error('Redirect sem destino');
       const next = normalizeExternalMediaUrl(new URL(loc, current).toString());

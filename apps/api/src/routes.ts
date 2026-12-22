@@ -11,6 +11,8 @@ import {
   HandleStateResponseSchema,
   HistoryResponseSchema,
   MarketListingsResponseSchema,
+  MediaHashJobResponseSchema,
+  MediaHashRequestSchema,
   MediaUploadResponseSchema,
   MyNftsResponseSchema,
   ProfileResponseSchema,
@@ -21,6 +23,7 @@ import {
 } from '@pudimcoin/shared';
 import type { AppEnv } from './env.js';
 import type { WalletEventHub } from './events.js';
+import type { MediaHashQueue } from './hashQueue.js';
 import type { ChainIndexer } from './indexer.js';
 import { fetchSafeExternalMedia, isAllowedInlineMime, MAX_MEDIA_BYTES, uploadToCatbox } from './media.js';
 import { RpcError, type PudimRpcClient } from './rpc.js';
@@ -31,6 +34,7 @@ export function registerRoutes(
   rpc: PudimRpcClient,
   indexer: ChainIndexer,
   events: WalletEventHub,
+  hashQueue: MediaHashQueue,
 ): void {
   app.get('/api/health', async () => ({ ok: true }));
 
@@ -354,6 +358,30 @@ export function registerRoutes(
         code: 'UPLOAD_FAILED',
       });
     }
+  });
+
+  app.post('/api/media/hash', async (req, reply) => {
+    const parsed = MediaHashRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: 'URL inválida.', code: 'BAD_URL' });
+    }
+    const result = hashQueue.enqueue(parsed.data.url);
+    if (!result.ok) {
+      return reply.status(result.status).send({ error: result.error, code: result.code });
+    }
+    return reply.status(202).send(MediaHashJobResponseSchema.parse(result.job));
+  });
+
+  app.get('/api/media/hash/:jobId', async (req, reply) => {
+    const jobId = ((req.params as { jobId?: string }).jobId ?? '').trim();
+    if (!/^[0-9a-f]{24}$/.test(jobId)) {
+      return reply.status(400).send({ error: 'ID de tarefa inválido.', code: 'BAD_JOB_ID' });
+    }
+    const job = hashQueue.get(jobId);
+    if (!job) {
+      return reply.status(404).send({ error: 'Tarefa não encontrada ou expirada.', code: 'JOB_NOT_FOUND' });
+    }
+    return MediaHashJobResponseSchema.parse(job);
   });
 
   app.get('/api/address/:address/events', async (req, reply) => {

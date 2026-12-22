@@ -5,6 +5,7 @@ import {
   HandleStateResponseSchema,
   HistoryResponseSchema,
   MarketListingsResponseSchema,
+  MediaHashJobResponseSchema,
   MediaUploadResponseSchema,
   MyNftsResponseSchema,
   ProfileResponseSchema,
@@ -18,6 +19,7 @@ import {
   type HandleStateResponse,
   type HistoryResponse,
   type MarketListingsResponse,
+  type MediaHashJobResponse,
   type MediaUploadResponse,
   type MyNftsResponse,
   type ProfileResponse,
@@ -104,6 +106,15 @@ export const walletApi = {
       throw new Error(errMsg);
     }
     return MediaUploadResponseSchema.parse(data);
+  },
+  enqueueMediaHash(url: string): Promise<MediaHashJobResponse> {
+    return requestJson('/media/hash', MediaHashJobResponseSchema, {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+  },
+  getMediaHashJob(jobId: string): Promise<MediaHashJobResponse> {
+    return requestJson(`/media/hash/${encodeURIComponent(jobId)}`, MediaHashJobResponseSchema);
   },
   broadcast(rawTxHex: string): Promise<BroadcastResponse> {
     return requestJson('/tx/broadcast', BroadcastResponseSchema, {

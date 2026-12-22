@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Flame, Layers, Link2, Plus, Send, Store, X } from 'lucide-react';
 import {
   ASSET_FEES,
   type CollectionItem,
+  type MediaHashJobResponse,
   type NftItem,
   type Utxo,
 } from '@pudimcoin/shared';
@@ -26,10 +27,23 @@ import { NftPreview, normalizeSafeMediaUrl } from './NftPreview';
 const INPUT_CLASS =
   'w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:border-amber-500 dark:focus:ring-amber-900/60';
 
-async function sha256FileHex(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  const digest = await crypto.subtle.digest('SHA-256', buf);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatHashProgress(job: MediaHashJobResponse): string {
+  if (job.status === 'queued') {
+    return job.position > 0
+      ? `Na fila do servidor (posição ${job.position})...`
+      : 'Na fila do servidor...';
+  }
+  const done = formatBytes(job.bytesRead);
+  if (job.totalBytes && job.totalBytes > 0) {
+    const pct = Math.min(100, Math.round((job.bytesRead / job.totalBytes) * 100));
+    return `Baixando e calculando SHA-256... ${done} / ${formatBytes(job.totalBytes)} (${pct}%)`;
+  }
+  return `Baixando e calculando SHA-256... ${done}`;
 }
 
 interface NftsTabProps {
@@ -60,6 +74,16 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
   const [mintColId, setMintColId] = useState('');
   const [mintTo, setMintTo] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [hashing, setHashing] = useState(false);
+  const [hashProgress, setHashProgress] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [transferTo, setTransferTo] = useState('');
   const [newUri, setNewUri] = useState('');
@@ -98,14 +122,42 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
     }
   }
 
-  async function handleFileHash(file: File | null) {
-    if (!file) return;
+  async function fetchServerHash(url: string): Promise<string> {
+    setHashing(true);
+    setHashProgress('Enviando link para a fila do servidor...');
     try {
-      const h = await sha256FileHex(file);
-      setMintHash(h);
-      setError(null);
-    } catch {
-      setError('Não foi possível calcular o SHA-256 do arquivo.');
+      let job = await walletApi.enqueueMediaHash(url.trim());
+      while (job.status === 'queued' || job.status === 'downloading') {
+        if (!mountedRef.current) throw new Error('Operação cancelada.');
+        setHashProgress(formatHashProgress(job));
+        await new Promise((r) => setTimeout(r, 1000));
+        job = await walletApi.getMediaHashJob(job.jobId);
+      }
+      if (job.status === 'error' || !job.sha256) {
+        throw new Error(job.error ?? 'Falha ao gerar SHA-256 no servidor.');
+      }
+      return job.sha256;
+    } finally {
+      if (mountedRef.current) {
+        setHashing(false);
+        setHashProgress(null);
+      }
+    }
+  }
+
+  async function handleServerHash() {
+    if (!mintUri.trim()) {
+      setError('Informe o link do arquivo antes de calcular a hash.');
+      return;
+    }
+    setError(null);
+    setSuccess(null);
+    try {
+      const sha256 = await fetchServerHash(mintUri);
+      setMintHash(sha256);
+      setSuccess('SHA-256 calculado pelo servidor e arquivo temporário removido!');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao calcular SHA-256 no servidor.');
     }
   }
 
@@ -287,16 +339,26 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
                 {uploading && <p className="mt-1.5 font-medium text-amber-700 dark:text-amber-400">Enviando para o Catbox...</p>}
               </label>
             ) : (
-              <label className="block text-xs text-stone-500 dark:text-stone-400">
-                Calcular SHA-256 de um arquivo local (opcional):
-                <input
-                  type="file"
-                  onChange={(e) => void handleFileHash(e.target.files?.[0] ?? null)}
-                  className="mt-1 block w-full text-xs"
-                />
-              </label>
+              <p className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-600 dark:border-stone-800 dark:bg-stone-800/50 dark:text-stone-400">
+                O servidor baixa o arquivo temporariamente (limite de <strong>500 MB</strong>), gera a hash SHA-256 e apaga o arquivo em seguida. Acima de 500 MB, gere a hash pelo <strong>Pudimcoin Core</strong>.
+              </p>
             )}
-            <input className={INPUT_CLASS} placeholder="Link do arquivo (https://... ou ipfs://...)" value={mintUri} onChange={(e) => setMintUri(e.target.value)} />
+            <div className={mintSource === 'link' ? 'flex gap-2' : ''}>
+              <input className={INPUT_CLASS} placeholder="Link do arquivo (https://... ou ipfs://...)" value={mintUri} onChange={(e) => setMintUri(e.target.value)} />
+              {mintSource === 'link' && (
+                <Button
+                  variant="secondary"
+                  className="shrink-0 whitespace-nowrap"
+                  disabled={hashing || busy || !mintUri.trim()}
+                  onClick={() => void handleServerHash()}
+                >
+                  {hashing ? 'Calculando...' : 'Gerar hash'}
+                </Button>
+              )}
+            </div>
+            {hashing && hashProgress && (
+              <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{hashProgress}</p>
+            )}
             <input
               className={`${INPUT_CLASS} font-mono text-xs`}
               placeholder="Hash SHA-256 (64 caracteres hex)"
@@ -453,12 +515,19 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
                       Atualizar link (mesma hash)
                     </h3>
                     <input className={INPUT_CLASS} placeholder="Novo link (https://...)" value={newUri} onChange={(e) => setNewUri(e.target.value)} />
+                    {hashing && hashProgress && (
+                      <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{hashProgress}</p>
+                    )}
                     <Button
                       fullWidth
                       variant="secondary"
-                      disabled={busy || !newUri.trim()}
+                      disabled={busy || hashing || !newUri.trim()}
                       onClick={() =>
                         void runAction('Atualização de link', async () => {
+                          const remoteHash = await fetchServerHash(newUri);
+                          if (remoteHash.toLowerCase() !== selected.contentHash.toLowerCase()) {
+                            throw new Error('A hash SHA-256 do novo link não confere com a hash original deste NFT.');
+                          }
                           const built = buildNftUpdateUriTx({
                             account,
                             utxos,
