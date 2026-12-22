@@ -79,6 +79,51 @@ export function deriveAccount(mnemonic: string, network: PudimNetworkId, index =
   };
 }
 
+export const WIF_SECRET_PREFIX = 'wif:';
+
+export function isWifSecret(secret: string): boolean {
+  return secret.startsWith(WIF_SECRET_PREFIX);
+}
+
+export function exportAccountWif(account: DerivedAccount): string {
+  return btc.WIF(PUDIM_NETWORKS[account.network]).encode(account.privateKey);
+}
+
+export function isValidWif(wif: string, network: PudimNetworkId): boolean {
+  try {
+    const priv = btc.WIF(PUDIM_NETWORKS[network]).decode(wif.trim());
+    return priv.length === 32;
+  } catch {
+    return false;
+  }
+}
+
+export function deriveAccountFromWif(wif: string, network: PudimNetworkId): DerivedAccount {
+  const privateKey = btc.WIF(PUDIM_NETWORKS[network]).decode(wif.trim());
+  const publicKey = new HDKey({ privateKey, chainCode: new Uint8Array(32) }).publicKey;
+  if (!publicKey) {
+    throw new Error('Failed to derive public key from WIF');
+  }
+  const payment = btc.p2wpkh(publicKey, PUDIM_NETWORKS[network]);
+  if (!payment.address) {
+    throw new Error('Failed to derive Bech32 address from WIF');
+  }
+  return {
+    network,
+    path: 'WIF',
+    address: payment.address,
+    publicKey,
+    privateKey,
+  };
+}
+
+export function deriveAccountFromSecret(secret: string, network: PudimNetworkId, index = 0): DerivedAccount {
+  if (isWifSecret(secret)) {
+    return deriveAccountFromWif(secret.slice(WIF_SECRET_PREFIX.length), network);
+  }
+  return deriveAccount(secret, network, index);
+}
+
 export function isValidPudimAddress(address: string, network: PudimNetworkId): boolean {
   try {
     btc.Address(PUDIM_NETWORKS[network]).decode(address.trim());

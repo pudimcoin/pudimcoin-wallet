@@ -55,15 +55,19 @@ import { formatPudim, formatTimestamp, parsePudimToSats, shortenAddress } from '
 import {
   buildAndSignP2wpkhTx,
   createMnemonic,
-  deriveAccount,
+  deriveAccountFromSecret,
+  exportAccountWif,
   isValidMnemonic,
   isValidPudimAddress,
+  isValidWif,
+  isWifSecret,
   normalizeMnemonic,
+  WIF_SECRET_PREFIX,
   type DerivedAccount,
 } from './lib/wallet';
 
 type TabId = 'home' | 'send' | 'receive' | 'handles' | 'nfts' | 'market' | 'profiles' | 'history' | 'settings';
-type OnboardingStep = 'welcome' | 'create-show' | 'create-password' | 'import';
+type OnboardingStep = 'welcome' | 'create-show' | 'create-password' | 'import' | 'import-wif';
 
 const AUTO_LOCK_MS = 10 * 60 * 1000;
 const MIN_PASSWORD_LEN = 8;
@@ -120,6 +124,9 @@ export function App() {
   const [revealPassword, setRevealPassword] = useState('');
   const [revealedWords, setRevealedWords] = useState<string[] | null>(null);
   const [revealError, setRevealError] = useState<string | null>(null);
+  const [wifPassword, setWifPassword] = useState('');
+  const [revealedWif, setRevealedWif] = useState<string | null>(null);
+  const [wifError, setWifError] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [pendingTrade, setPendingTrade] = useState<{ counterparty: string; theirNftId: string } | null>(null);
@@ -140,11 +147,13 @@ export function App() {
   const account: DerivedAccount | null = useMemo(() => {
     if (!mnemonic) return null;
     try {
-      return deriveAccount(mnemonic, network, 0);
+      return deriveAccountFromSecret(mnemonic, network, 0);
     } catch {
       return null;
     }
   }, [mnemonic, network]);
+
+  const usingWif = Boolean(mnemonic && isWifSecret(mnemonic));
 
   useEffect(() => {
     void loadEncryptedVault()
@@ -310,6 +319,9 @@ export function App() {
     setRevealedWords(null);
     setRevealPassword('');
     setRevealError(null);
+    setRevealedWif(null);
+    setWifPassword('');
+    setWifError(null);
     setPassword('');
     setConfirmSend(null);
     setTab('home');
@@ -404,6 +416,50 @@ export function App() {
       setAuthError(err instanceof Error ? err.message : 'Erro ao importar carteira.');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleImportWif() {
+    const rawWif = importInput.trim();
+    if (!isValidWif(rawWif, network)) {
+      setAuthError(`Chave privada WIF inválida para a rede ${network}.`);
+      return;
+    }
+    if (password.length < MIN_PASSWORD_LEN) {
+      setAuthError(`A senha precisa ter pelo menos ${MIN_PASSWORD_LEN} caracteres.`);
+      return;
+    }
+    if (password !== passwordConfirm) {
+      setAuthError('As senhas não coincidem.');
+      return;
+    }
+    setBusy(true);
+    setAuthError(null);
+    try {
+      const secret = `${WIF_SECRET_PREFIX}${rawWif}`;
+      const saved = await saveEncryptedMnemonic(secret, password);
+      setVault(saved);
+      setMnemonic(secret);
+      setImportInput('');
+      setPassword('');
+      setPasswordConfirm('');
+      lastActivityRef.current = Date.now();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Erro ao importar chave privada.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevealWif() {
+    if (!vault || !account) return;
+    setWifError(null);
+    try {
+      await decryptMnemonic(vault, wifPassword);
+      setRevealedWif(exportAccountWif(account));
+      setWifPassword('');
+    } catch {
+      setWifError('Senha incorreta.');
     }
   }
 
@@ -563,6 +619,7 @@ export function App() {
                 variant="ghost"
                 onClick={() => {
                   setAuthError(null);
+                  setImportInput('');
                   setPassword('');
                   setPasswordConfirm('');
                   setStep('import');
@@ -570,6 +627,20 @@ export function App() {
               >
                 <KeyRound className="h-4 w-4" />
                 Já tenho frase de recuperação
+              </Button>
+              <Button
+                fullWidth
+                variant="ghost"
+                onClick={() => {
+                  setAuthError(null);
+                  setImportInput('');
+                  setPassword('');
+                  setPasswordConfirm('');
+                  setStep('import-wif');
+                }}
+              >
+                <KeyRound className="h-4 w-4" />
+                Importar chave privada (WIF do Core)
               </Button>
             </div>
           )}
@@ -675,6 +746,50 @@ export function App() {
                 </Button>
                 <Button fullWidth disabled={busy} onClick={() => void handleImportWallet()}>
                   {busy ? 'Importando...' : 'Importar'}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {step === 'import-wif' && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-semibold">Importar chave privada (WIF)</h2>
+                <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
+                  No Pudimcoin Core, execute <span className="font-mono">dumpprivkey &quot;&lt;endereço&gt;&quot;</span> e cole a chave abaixo (rede: <strong>{network}</strong>).
+                </p>
+              </div>
+              <input
+                type="password"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="Cole sua chave WIF aqui"
+                value={importInput}
+                onChange={(e) => setImportInput(e.target.value)}
+                className={`${INPUT_CLASS} font-mono`}
+              />
+              <input
+                type="password"
+                placeholder="Nova senha local (mínimo 8 caracteres)"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className={INPUT_CLASS}
+              />
+              <input
+                type="password"
+                placeholder="Repita a senha"
+                value={passwordConfirm}
+                onChange={(e) => setPasswordConfirm(e.target.value)}
+                className={INPUT_CLASS}
+              />
+              {authError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{authError}</p>}
+              <div className="flex gap-2">
+                <Button variant="secondary" onClick={() => setStep('welcome')}>
+                  Voltar
+                </Button>
+                <Button fullWidth disabled={busy} onClick={() => void handleImportWif()}>
+                  {busy ? 'Importando...' : 'Importar WIF'}
                 </Button>
               </div>
             </div>
@@ -1120,40 +1235,100 @@ export function App() {
               </div>
             </Card>
 
+            {usingWif ? (
+              <Card>
+                <h2 className="text-sm font-semibold">Backup da carteira</h2>
+                <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+                  Esta carteira foi importada por chave privada (WIF), por isso não possui frase de 12/24 palavras. Guarde sua chave WIF abaixo em local seguro.
+                </p>
+              </Card>
+            ) : (
+              <Card>
+                <h2 className="text-sm font-semibold">Frase de recuperação</h2>
+                <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+                  Confirme sua senha local para exibir suas palavras. Nunca compartilhe com ninguém.
+                </p>
+                {!revealedWords ? (
+                  <div className="mt-3 flex gap-2">
+                    <input
+                      type="password"
+                      placeholder="Sua senha local"
+                      value={revealPassword}
+                      onChange={(e) => setRevealPassword(e.target.value)}
+                      className={`${INPUT_CLASS} flex-1 py-2`}
+                    />
+                    <Button variant="secondary" onClick={() => void handleRevealMnemonic()}>
+                      Mostrar
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-3">
+                    <MnemonicGrid words={revealedWords} />
+                    <Button variant="secondary" fullWidth onClick={() => setRevealedWords(null)}>
+                      Ocultar palavras
+                    </Button>
+                  </div>
+                )}
+                {revealError && <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{revealError}</p>}
+              </Card>
+            )}
+
             <Card>
-              <h2 className="text-sm font-semibold">Frase de recuperação</h2>
+              <h2 className="text-sm font-semibold">Exportar chave privada (WIF para o Core)</h2>
               <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-                Confirme sua senha local para exibir suas palavras. Nunca compartilhe com ninguém.
+                Permite abrir este mesmo endereço (com saldo, @handle, NFTs e bio) no Pudimcoin Core. Nunca compartilhe essa chave.
               </p>
-              {!revealedWords ? (
+              {!revealedWif ? (
                 <div className="mt-3 flex gap-2">
                   <input
                     type="password"
                     placeholder="Sua senha local"
-                    value={revealPassword}
-                    onChange={(e) => setRevealPassword(e.target.value)}
+                    value={wifPassword}
+                    onChange={(e) => setWifPassword(e.target.value)}
                     className={`${INPUT_CLASS} flex-1 py-2`}
                   />
-                  <Button variant="secondary" onClick={() => void handleRevealMnemonic()}>
-                    Mostrar
+                  <Button variant="secondary" onClick={() => void handleRevealWif()}>
+                    Mostrar WIF
                   </Button>
                 </div>
               ) : (
-                <div className="mt-3 space-y-3">
-                  <MnemonicGrid words={revealedWords} />
-                  <Button variant="secondary" fullWidth onClick={() => setRevealedWords(null)}>
-                    Ocultar palavras
-                  </Button>
+                <div className="mt-3 space-y-2.5 text-xs">
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-700/70 dark:bg-amber-950/40">
+                    <p className="font-medium text-amber-900 dark:text-amber-200">Sua chave WIF:</p>
+                    <p className="mt-1 break-all font-mono text-[11px] text-stone-900 dark:text-stone-100">
+                      {revealedWif}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-stone-800 dark:bg-stone-800/60">
+                    <p className="text-stone-500 dark:text-stone-400">Comando no Pudimcoin Core:</p>
+                    <p className="mt-1 break-all font-mono text-[11px] text-stone-900 dark:text-stone-100">
+                      importprivkey &quot;{revealedWif}&quot; &quot;&quot; true
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button variant="secondary" fullWidth onClick={() => void handleCopy(revealedWif)}>
+                      <Copy className="h-4 w-4" />
+                      Copiar WIF
+                    </Button>
+                    <Button variant="secondary" fullWidth onClick={() => setRevealedWif(null)}>
+                      Ocultar
+                    </Button>
+                  </div>
                 </div>
               )}
-              {revealError && <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{revealError}</p>}
+              {wifError && <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{wifError}</p>}
             </Card>
 
             <Card>
               <h2 className="text-sm font-semibold">Informações</h2>
               <div className="mt-2 space-y-1 text-xs text-stone-600 dark:text-stone-400">
                 <p>Rede: <strong className="text-stone-900 dark:text-stone-100">{network}</strong></p>
-                <p>Caminho BIP84: <span className="font-mono">{account.path}</span></p>
+                <p>
+                  Origem:{' '}
+                  <span className="font-mono">
+                    {usingWif ? 'Chave privada (WIF)' : `BIP84 (${account.path})`}
+                  </span>
+                </p>
                 <p>
                   Sincronização:{' '}
                   <strong className="text-stone-900 dark:text-stone-100">
