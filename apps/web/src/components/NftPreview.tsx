@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { File, Music } from 'lucide-react';
 
 function normalizeSafeMediaUrl(uri: string): string | null {
@@ -42,8 +42,32 @@ interface NftPreviewProps {
 
 export function NftPreview({ uri, alt, className = '' }: NftPreviewProps) {
   const [failed, setFailed] = useState(false);
+  const [probedKind, setProbedKind] = useState<'image' | 'audio' | 'file' | null>(null);
   const proxiedUrl = getProxiedMediaUrl(uri);
-  const kind = getMediaKind(uri);
+  const extKind = getMediaKind(uri);
+
+  useEffect(() => {
+    setFailed(false);
+    setProbedKind(null);
+    if (!proxiedUrl || extKind !== 'file') return;
+    let active = true;
+    void fetch(proxiedUrl, { method: 'HEAD' })
+      .then((res) => {
+        if (!active || !res.ok) return;
+        const ct = res.headers.get('content-type')?.toLowerCase() ?? '';
+        if (ct.startsWith('image/')) setProbedKind('image');
+        else if (ct.startsWith('audio/')) setProbedKind('audio');
+        else setProbedKind('file');
+      })
+      .catch(() => {
+        if (active) setProbedKind('file');
+      });
+    return () => {
+      active = false;
+    };
+  }, [proxiedUrl, extKind]);
+
+  const kind = extKind !== 'file' ? extKind : (probedKind ?? 'file');
 
   if (!proxiedUrl || kind === 'file' || failed) {
     return (

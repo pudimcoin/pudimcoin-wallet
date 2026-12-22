@@ -328,7 +328,10 @@ export function registerRoutes(
     if (contentLength > 0) reply.header('content-length', String(contentLength));
     reply.status(upstream.status);
 
-    if (!upstream.body) return reply.send();
+    if (req.method === 'HEAD' || !upstream.body) {
+      await upstream.body?.cancel().catch(() => {});
+      return reply.send();
+    }
     return reply.send(Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream));
   });
 
