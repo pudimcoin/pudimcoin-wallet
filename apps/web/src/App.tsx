@@ -9,6 +9,7 @@ import {
   Copy,
   History as HistoryIcon,
   Home,
+  Image as ImageIcon,
   KeyRound,
   LayoutGrid,
   Lock,
@@ -16,6 +17,7 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  Store,
   Sun,
   Trash2,
   User,
@@ -23,7 +25,10 @@ import {
 } from 'lucide-react';
 import type {
   BalanceResponse,
+  CollectionItem,
   HandleStateResponse,
+  MarketListingItem,
+  NftItem,
   PudimNetworkId,
   StatusResponse,
   TxHistoryItem,
@@ -34,7 +39,9 @@ import { BrandLogo } from './components/BrandLogo';
 import { Button } from './components/Button';
 import { Card } from './components/Card';
 import { HandleTab } from './components/HandleTab';
+import { MarketplaceTab } from './components/MarketplaceTab';
 import { MnemonicGrid } from './components/MnemonicGrid';
+import { NftsTab } from './components/NftsTab';
 import { ProfileTab } from './components/ProfileTab';
 import {
   decryptMnemonic,
@@ -54,7 +61,7 @@ import {
   type DerivedAccount,
 } from './lib/wallet';
 
-type TabId = 'home' | 'send' | 'receive' | 'handles' | 'profiles' | 'history' | 'settings';
+type TabId = 'home' | 'send' | 'receive' | 'handles' | 'nfts' | 'market' | 'profiles' | 'history' | 'settings';
 type OnboardingStep = 'welcome' | 'create-show' | 'create-password' | 'import';
 
 const AUTO_LOCK_MS = 10 * 60 * 1000;
@@ -86,6 +93,9 @@ export function App() {
 
   const [balance, setBalance] = useState<BalanceResponse | null>(null);
   const [handleState, setHandleState] = useState<HandleStateResponse | null>(null);
+  const [nfts, setNfts] = useState<NftItem[]>([]);
+  const [collections, setCollections] = useState<CollectionItem[]>([]);
+  const [listings, setListings] = useState<MarketListingItem[]>([]);
   const [utxos, setUtxos] = useState<Utxo[]>([]);
   const [history, setHistory] = useState<TxHistoryItem[]>([]);
   const [syncingWallet, setSyncingWallet] = useState(false);
@@ -173,16 +183,21 @@ export function App() {
     walletInFlightRef.current = true;
     setSyncingWallet(true);
     try {
-      const [bal, utxoRes, histRes, hState] = await Promise.all([
+      const [bal, utxoRes, histRes, hState, nftRes, marketRes] = await Promise.all([
         walletApi.getBalance(account.address),
         walletApi.getUtxos(account.address),
         walletApi.getHistory(account.address),
         walletApi.getHandleState(account.address),
+        walletApi.getMyNfts(account.address),
+        walletApi.getMarketplace(),
       ]);
       setBalance(bal);
       setUtxos(utxoRes.utxos);
       setHistory(histRes.items);
       setHandleState(hState);
+      setNfts(nftRes.nfts);
+      setCollections(nftRes.collections);
+      setListings(marketRes.listings);
       setWalletError(null);
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : 'Erro ao atualizar carteira');
@@ -708,6 +723,8 @@ export function App() {
     { id: 'home', label: 'Início', icon: Home },
     { id: 'send', label: 'Enviar', icon: ArrowUpRight },
     { id: 'receive', label: 'Receber', icon: ArrowDownLeft },
+    { id: 'nfts', label: 'NFTs', icon: ImageIcon },
+    { id: 'market', label: 'Market', icon: Store },
     { id: 'handles', label: 'Handle', icon: AtSign, badge: handleState?.incomingOffers.length ?? 0 },
     { id: 'profiles', label: 'Perfis', icon: User },
     { id: 'history', label: 'Histórico', icon: HistoryIcon },
@@ -720,7 +737,7 @@ export function App() {
     { id: 'history', label: 'Histórico', icon: HistoryIcon },
   ];
 
-  const moreActive = tab === 'profiles' || tab === 'handles';
+  const moreActive = tab === 'profiles' || tab === 'handles' || tab === 'nfts' || tab === 'market';
   const incomingCount = handleState?.incomingOffers.length ?? 0;
 
   const spendableSats = balance?.spendableSats ?? '0';
@@ -1029,6 +1046,27 @@ export function App() {
           </Card>
         )}
 
+        {tab === 'nfts' && (
+          <NftsTab
+            account={account}
+            utxos={utxos}
+            nfts={nfts}
+            collections={collections}
+            feeRateSatPerVbyte={status?.suggestedFeeRateSatPerVbyte ?? 10}
+            onRefresh={refreshWallet}
+          />
+        )}
+
+        {tab === 'market' && (
+          <MarketplaceTab
+            account={account}
+            utxos={utxos}
+            listings={listings}
+            feeRateSatPerVbyte={status?.suggestedFeeRateSatPerVbyte ?? 10}
+            onRefresh={refreshWallet}
+          />
+        )}
+
         {tab === 'handles' && (
           <HandleTab
             account={account}
@@ -1200,6 +1238,34 @@ export function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <p className="px-1 text-xs font-semibold text-stone-500 dark:text-stone-400">Mais opções</p>
+            <button
+              onClick={() => {
+                setTab('market');
+                setMoreOpen(false);
+              }}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium ${
+                tab === 'market'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                  : 'bg-stone-50 text-stone-900 hover:bg-stone-100 dark:bg-stone-800 dark:text-stone-100'
+              }`}
+            >
+              <Store className="h-5 w-5" />
+              Marketplace
+            </button>
+            <button
+              onClick={() => {
+                setTab('nfts');
+                setMoreOpen(false);
+              }}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium ${
+                tab === 'nfts'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                  : 'bg-stone-50 text-stone-900 hover:bg-stone-100 dark:bg-stone-800 dark:text-stone-100'
+              }`}
+            >
+              <ImageIcon className="h-5 w-5" />
+              Meus NFTs ({nfts.length})
+            </button>
             <button
               onClick={() => {
                 setTab('profiles');

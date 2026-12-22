@@ -4,6 +4,8 @@ import {
   CheckHandleResponseSchema,
   HandleStateResponseSchema,
   HistoryResponseSchema,
+  MarketListingsResponseSchema,
+  MyNftsResponseSchema,
   ProfileResponseSchema,
   ResolveHandleResponseSchema,
   SearchUsersResponseSchema,
@@ -14,6 +16,8 @@ import {
   type CheckHandleResponse,
   type HandleStateResponse,
   type HistoryResponse,
+  type MarketListingsResponse,
+  type MyNftsResponse,
   type ProfileResponse,
   type ResolveHandleResponse,
   type SearchUsersResponse,
@@ -75,6 +79,12 @@ export const walletApi = {
   },
   searchUsers(query: string): Promise<SearchUsersResponse> {
     return requestJson(`/users/search?q=${encodeURIComponent(query.trim())}`, SearchUsersResponseSchema);
+  },
+  getMyNfts(address: string): Promise<MyNftsResponse> {
+    return requestJson(`/address/${encodeURIComponent(address)}/nfts`, MyNftsResponseSchema);
+  },
+  getMarketplace(): Promise<MarketListingsResponse> {
+    return requestJson('/marketplace', MarketListingsResponseSchema);
   },
   broadcast(rawTxHex: string): Promise<BroadcastResponse> {
     return requestJson('/tx/broadcast', BroadcastResponseSchema, {

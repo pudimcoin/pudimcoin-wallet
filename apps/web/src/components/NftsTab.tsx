@@ -1,0 +1,495 @@
+import { useState } from 'react';
+import { ExternalLink, Flame, Layers, Link2, Plus, Send, Store, X } from 'lucide-react';
+import {
+  ASSET_FEES,
+  type CollectionItem,
+  type NftItem,
+  type Utxo,
+} from '@pudimcoin/shared';
+import { walletApi } from '../api/client';
+import { formatPudim, parsePudimToSats, shortenAddress } from '../lib/format';
+import {
+  buildCollectionCreateTx,
+  buildMarketCancelTx,
+  buildMarketListTx,
+  buildNftBurnTx,
+  buildNftMintTx,
+  buildNftTransferTx,
+  buildNftUpdateUriTx,
+  isValidPudimAddress,
+  type DerivedAccount,
+} from '../lib/wallet';
+import { Button } from './Button';
+import { Card } from './Card';
+import { NftPreview, normalizeSafeMediaUrl } from './NftPreview';
+
+const INPUT_CLASS =
+  'w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:border-amber-500 dark:focus:ring-amber-900/60';
+
+async function sha256FileHex(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+interface NftsTabProps {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  nfts: NftItem[];
+  collections: CollectionItem[];
+  feeRateSatPerVbyte: number;
+  onRefresh: () => Promise<void>;
+}
+
+export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte, onRefresh }: NftsTabProps) {
+  const [selected, setSelected] = useState<NftItem | null>(null);
+  const [mode, setMode] = useState<'gallery' | 'mint' | 'collection'>('gallery');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const [colName, setColName] = useState('');
+  const [colDesc, setColDesc] = useState('');
+  const [colMax, setColMax] = useState('0');
+
+  const [mintName, setMintName] = useState('');
+  const [mintDesc, setMintDesc] = useState('');
+  const [mintUri, setMintUri] = useState('');
+  const [mintHash, setMintHash] = useState('');
+  const [mintColId, setMintColId] = useState('');
+  const [mintTo, setMintTo] = useState('');
+
+  const [transferTo, setTransferTo] = useState('');
+  const [newUri, setNewUri] = useState('');
+  const [listPrice, setListPrice] = useState('');
+  const [allowedBuyersInput, setAllowedBuyersInput] = useState('');
+  const [confirmBurn, setConfirmBurn] = useState(false);
+
+  async function resolveTarget(raw: string): Promise<string> {
+    const t = raw.trim();
+    if (t.startsWith('@')) {
+      const r = await walletApi.resolveHandle(t);
+      if (!r.address) throw new Error(`Handle ${r.handle} não encontrado.`);
+      return r.address;
+    }
+    if (!isValidPudimAddress(t, account.network)) {
+      throw new Error(`Endereço inválido: ${t}`);
+    }
+    return t;
+  }
+
+  async function runAction(label: string, fn: () => Promise<string>) {
+    setBusy(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const txid = await fn();
+      setSuccess(`${label} enviado! TX: ${shortenAddress(txid, 12, 10)}`);
+      setConfirmBurn(false);
+      setSelected(null);
+      setMode('gallery');
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Operação falhou.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleFileHash(file: File | null) {
+    if (!file) return;
+    try {
+      const h = await sha256FileHex(file);
+      setMintHash(h);
+      setError(null);
+    } catch {
+      setError('Não foi possível calcular o SHA-256 do arquivo.');
+    }
+  }
+
+  async function handleCreateCollection() {
+    await runAction('Criação da coleção', async () => {
+      const maxSupply = Number.parseInt(colMax || '0', 10);
+      const built = buildCollectionCreateTx({
+        account,
+        utxos,
+        name: colName,
+        description: colDesc,
+        maxSupply: Number.isNaN(maxSupply) ? 0 : maxSupply,
+        feeRateSatPerVbyte,
+      });
+      const res = await walletApi.broadcast(built.rawTxHex);
+      setColName('');
+      setColDesc('');
+      setColMax('0');
+      return res.txid;
+    });
+  }
+
+  async function handleMint() {
+    await runAction('Criação do NFT', async () => {
+      const recipient = mintTo.trim() ? await resolveTarget(mintTo) : account.address;
+      const col = mintColId ? collections.find((c) => c.collectionId === mintColId) : undefined;
+      const built = buildNftMintTx({
+        account,
+        utxos,
+        collectionId: col?.collectionId ?? null,
+        collectionOutpoint: col
+          ? { txid: col.txid, vout: col.vout, scriptPubKeyHex: col.scriptPubKeyHex }
+          : undefined,
+        name: mintName,
+        description: mintDesc,
+        uri: mintUri,
+        contentHashHex: mintHash.trim().toLowerCase(),
+        recipientAddress: recipient,
+        feeRateSatPerVbyte,
+      });
+      const res = await walletApi.broadcast(built.rawTxHex);
+      setMintName('');
+      setMintDesc('');
+      setMintUri('');
+      setMintHash('');
+      setMintTo('');
+      return res.txid;
+    });
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2">
+        <Button variant={mode === 'gallery' ? 'primary' : 'secondary'} onClick={() => setMode('gallery')}>
+          Meus NFTs ({nfts.length})
+        </Button>
+        <Button variant={mode === 'mint' ? 'primary' : 'secondary'} onClick={() => setMode('mint')}>
+          <Plus className="h-4 w-4" />
+          Criar NFT
+        </Button>
+        <Button variant={mode === 'collection' ? 'primary' : 'secondary'} onClick={() => setMode('collection')}>
+          <Layers className="h-4 w-4" />
+          Coleções ({collections.length})
+        </Button>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+          {error}
+        </div>
+      )}
+      {success && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
+          {success}
+        </div>
+      )}
+
+      {mode === 'collection' && (
+        <div className="space-y-4">
+          <Card>
+            <h2 className="text-lg font-semibold">Nova coleção</h2>
+            <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+              Taxa fixa queimada: <strong>{formatPudim(ASSET_FEES.collectionCreate)} PUDIM</strong>. Use 0 para limite ilimitado.
+            </p>
+            <div className="mt-3 space-y-2.5">
+              <input className={INPUT_CLASS} placeholder="Nome da coleção" value={colName} onChange={(e) => setColName(e.target.value)} />
+              <input className={INPUT_CLASS} placeholder="Descrição (opcional)" value={colDesc} onChange={(e) => setColDesc(e.target.value)} />
+              <input className={INPUT_CLASS} type="number" min="0" placeholder="Máximo de NFTs (0 = ilimitado)" value={colMax} onChange={(e) => setColMax(e.target.value)} />
+              <Button fullWidth disabled={busy || !colName.trim()} onClick={() => void handleCreateCollection()}>
+                Criar coleção ({formatPudim(ASSET_FEES.collectionCreate)} PUDIM)
+              </Button>
+            </div>
+          </Card>
+
+          {collections.length > 0 && (
+            <Card>
+              <h3 className="mb-2 text-sm font-semibold">Minhas coleções</h3>
+              <ul className="divide-y divide-stone-100 dark:divide-stone-800">
+                {collections.map((c) => (
+                  <li key={c.collectionId} className="flex items-center justify-between py-2 text-sm">
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">{c.name}</p>
+                      <p className="truncate text-xs text-stone-500 dark:text-stone-400">{c.description || 'Sem descrição'}</p>
+                    </div>
+                    <span className="shrink-0 text-xs font-medium text-stone-600 dark:text-stone-400">
+                      {c.mintedCount} / {c.maxSupply === 0 ? '∞' : c.maxSupply}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {mode === 'mint' && (
+        <Card>
+          <h2 className="text-lg font-semibold">Criar NFT</h2>
+          <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+            Taxa fixa queimada: <strong>{formatPudim(ASSET_FEES.nftMint)} PUDIM</strong>. Informe o link da mídia e a hash SHA-256 do arquivo.
+          </p>
+          <div className="mt-4 space-y-2.5">
+            <input className={INPUT_CLASS} placeholder="Nome do NFT" value={mintName} onChange={(e) => setMintName(e.target.value)} />
+            <input className={INPUT_CLASS} placeholder="Descrição (opcional)" value={mintDesc} onChange={(e) => setMintDesc(e.target.value)} />
+            {collections.length > 0 && (
+              <select className={INPUT_CLASS} value={mintColId} onChange={(e) => setMintColId(e.target.value)}>
+                <option value="">Sem coleção (NFT avulso)</option>
+                {collections.map((c) => (
+                  <option key={c.collectionId} value={c.collectionId}>
+                    {c.name} ({c.mintedCount}/{c.maxSupply === 0 ? '∞' : c.maxSupply})
+                  </option>
+                ))}
+              </select>
+            )}
+            <input className={INPUT_CLASS} placeholder="Link do arquivo (https://... ou ipfs://...)" value={mintUri} onChange={(e) => setMintUri(e.target.value)} />
+            <label className="block text-xs text-stone-500 dark:text-stone-400">
+              Calcular SHA-256 de um arquivo local (opcional — o arquivo não sai do seu aparelho):
+              <input
+                type="file"
+                onChange={(e) => void handleFileHash(e.target.files?.[0] ?? null)}
+                className="mt-1 block w-full text-xs"
+              />
+            </label>
+            <input
+              className={`${INPUT_CLASS} font-mono text-xs`}
+              placeholder="Hash SHA-256 (64 caracteres hex)"
+              value={mintHash}
+              onChange={(e) => setMintHash(e.target.value)}
+            />
+            <input
+              className={`${INPUT_CLASS} font-mono`}
+              placeholder="Destinatário (opcional — vazio = sua carteira)"
+              value={mintTo}
+              onChange={(e) => setMintTo(e.target.value)}
+            />
+            <Button fullWidth disabled={busy || !mintName.trim() || !mintUri.trim() || mintHash.trim().length !== 64} onClick={() => void handleMint()}>
+              Criar NFT ({formatPudim(ASSET_FEES.nftMint)} PUDIM)
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {mode === 'gallery' && (
+        <>
+          {selected ? (
+            <Card>
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="truncate text-lg font-bold">{selected.name}</h2>
+                <Button variant="ghost" onClick={() => { setSelected(null); setConfirmBurn(false); }}>
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <NftPreview uri={selected.uri} alt={selected.name} />
+                <div className="space-y-2 text-xs">
+                  <p className="text-sm text-stone-700 dark:text-stone-300">{selected.description || 'Sem descrição.'}</p>
+                  <p className="text-stone-500 dark:text-stone-400">
+                    Criador: <strong className="text-stone-900 dark:text-stone-100">{selected.creatorHandle ?? shortenAddress(selected.creatorAddress, 8, 6)}</strong>
+                  </p>
+                  <p className="break-all font-mono text-[11px] text-stone-500 dark:text-stone-400">SHA-256: {selected.contentHash}</p>
+                  {normalizeSafeMediaUrl(selected.uri) && (
+                    <a
+                      href={normalizeSafeMediaUrl(selected.uri)!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-amber-700 hover:underline dark:text-amber-400"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Abrir arquivo original
+                    </a>
+                  )}
+                  {selected.listed && (
+                    <div className="mt-2 space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-700/70 dark:bg-amber-950/40">
+                      <p className="font-semibold text-amber-900 dark:text-amber-200">Este NFT está anunciado no Marketplace.</p>
+                      <Button
+                        fullWidth
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction('Cancelamento do anúncio', async () => {
+                            const built = buildMarketCancelTx({
+                              account,
+                              utxos,
+                              nftId: selected.nftId,
+                              sellerListingOutpoint: { txid: selected.txid, vout: selected.vout, scriptPubKeyHex: selected.scriptPubKeyHex },
+                              feeRateSatPerVbyte,
+                            });
+                            return (await walletApi.broadcast(built.rawTxHex)).txid;
+                          })
+                        }
+                      >
+                        Cancelar venda
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {!selected.listed && (
+                <div className="mt-5 grid gap-4 border-t border-stone-100 pt-4 sm:grid-cols-2 dark:border-stone-800">
+                  <div className="space-y-2">
+                    <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                      <Store className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                      Vender no Marketplace
+                    </h3>
+                    <input className={INPUT_CLASS} placeholder="Preço em PUDIM" value={listPrice} onChange={(e) => setListPrice(e.target.value)} />
+                    <input
+                      className={`${INPUT_CLASS} text-xs`}
+                      placeholder="Restringir compradores (opcional, até 5 separados por vírgula)"
+                      value={allowedBuyersInput}
+                      onChange={(e) => setAllowedBuyersInput(e.target.value)}
+                    />
+                    <Button
+                      fullWidth
+                      disabled={busy || !listPrice.trim()}
+                      onClick={() =>
+                        void runAction('Anúncio no Marketplace', async () => {
+                          const priceSats = parsePudimToSats(listPrice);
+                          if (!priceSats) throw new Error('Informe um preço válido em PUDIM.');
+                          const rawBuyers = allowedBuyersInput
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          const allowedBuyerAddresses = await Promise.all(rawBuyers.map((b) => resolveTarget(b)));
+                          const built = buildMarketListTx({
+                            account,
+                            utxos,
+                            nftId: selected.nftId,
+                            nftOutpoint: { txid: selected.txid, vout: selected.vout, scriptPubKeyHex: selected.scriptPubKeyHex },
+                            priceSats,
+                            allowedBuyerAddresses,
+                            feeRateSatPerVbyte,
+                          });
+                          setListPrice('');
+                          setAllowedBuyersInput('');
+                          return (await walletApi.broadcast(built.rawTxHex)).txid;
+                        })
+                      }
+                    >
+                      Anunciar venda
+                    </Button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                      <Send className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                      Transferir gratuitamente
+                    </h3>
+                    <input className={`${INPUT_CLASS} font-mono text-xs`} placeholder="Endereço ou @handle" value={transferTo} onChange={(e) => setTransferTo(e.target.value)} />
+                    <Button
+                      fullWidth
+                      variant="secondary"
+                      disabled={busy || !transferTo.trim()}
+                      onClick={() =>
+                        void runAction('Transferência do NFT', async () => {
+                          const dest = await resolveTarget(transferTo);
+                          const built = buildNftTransferTx({
+                            account,
+                            utxos,
+                            nftId: selected.nftId,
+                            nftOutpoint: { txid: selected.txid, vout: selected.vout, scriptPubKeyHex: selected.scriptPubKeyHex },
+                            toAddress: dest,
+                            feeRateSatPerVbyte,
+                          });
+                          setTransferTo('');
+                          return (await walletApi.broadcast(built.rawTxHex)).txid;
+                        })
+                      }
+                    >
+                      Enviar NFT
+                    </Button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                      <Link2 className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                      Atualizar link (mesma hash)
+                    </h3>
+                    <input className={INPUT_CLASS} placeholder="Novo link (https://...)" value={newUri} onChange={(e) => setNewUri(e.target.value)} />
+                    <Button
+                      fullWidth
+                      variant="secondary"
+                      disabled={busy || !newUri.trim()}
+                      onClick={() =>
+                        void runAction('Atualização de link', async () => {
+                          const built = buildNftUpdateUriTx({
+                            account,
+                            utxos,
+                            nftId: selected.nftId,
+                            nftOutpoint: { txid: selected.txid, vout: selected.vout, scriptPubKeyHex: selected.scriptPubKeyHex },
+                            newUri,
+                            feeRateSatPerVbyte,
+                          });
+                          setNewUri('');
+                          return (await walletApi.broadcast(built.rawTxHex)).txid;
+                        })
+                      }
+                    >
+                      Salvar novo link
+                    </Button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <h3 className="flex items-center gap-1.5 text-sm font-semibold text-red-700 dark:text-red-400">
+                      <Flame className="h-4 w-4" />
+                      Queimar NFT
+                    </h3>
+                    {!confirmBurn ? (
+                      <Button fullWidth variant="danger" disabled={busy} onClick={() => setConfirmBurn(true)}>
+                        Queimar permanentemente
+                      </Button>
+                    ) : (
+                      <div className="flex gap-2">
+                        <Button variant="secondary" disabled={busy} onClick={() => setConfirmBurn(false)}>
+                          Cancelar
+                        </Button>
+                        <Button
+                          fullWidth
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction('Queima do NFT', async () => {
+                              const built = buildNftBurnTx({
+                                account,
+                                utxos,
+                                nftId: selected.nftId,
+                                nftOutpoint: { txid: selected.txid, vout: selected.vout, scriptPubKeyHex: selected.scriptPubKeyHex },
+                                feeRateSatPerVbyte,
+                              });
+                              return (await walletApi.broadcast(built.rawTxHex)).txid;
+                            })
+                          }
+                        >
+                          Confirmar
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </Card>
+          ) : nfts.length === 0 ? (
+            <Card>
+              <p className="py-8 text-center text-sm text-stone-500 dark:text-stone-400">
+                Você ainda não possui NFTs nesta carteira.
+              </p>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {nfts.map((nft) => (
+                <button
+                  key={nft.nftId}
+                  onClick={() => { setSelected(nft); setError(null); setSuccess(null); setConfirmBurn(false); }}
+                  className="cursor-pointer rounded-2xl border border-stone-200 bg-white p-2.5 text-left transition hover:border-amber-400 dark:border-stone-800 dark:bg-stone-900 dark:hover:border-amber-600"
+                >
+                  <NftPreview uri={nft.uri} alt={nft.name} />
+                  <p className="mt-2 truncate text-sm font-semibold">{nft.name}</p>
+                  <p className="truncate text-[11px] text-stone-500 dark:text-stone-400">
+                    {nft.listed ? 'À venda no Marketplace' : nft.creatorHandle ?? shortenAddress(nft.creatorAddress, 6, 4)}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

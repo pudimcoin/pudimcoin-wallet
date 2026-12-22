@@ -142,6 +142,75 @@ export const SearchUsersResponseSchema = z.object({
   users: z.array(UserSearchItemSchema),
 });
 
+export const CollectionItemSchema = z.object({
+  collectionId: HexHashSchema,
+  name: z.string(),
+  description: z.string(),
+  creatorAddress: z.string(),
+  maxSupply: z.number().int().nonnegative(),
+  mintedCount: z.number().int().nonnegative(),
+  txid: HexHashSchema,
+  vout: z.number().int().nonnegative(),
+  scriptPubKeyHex: z.string().regex(/^[0-9a-fA-F]+$/).nullable(),
+  createdHeight: z.number().int().nonnegative(),
+  active: z.boolean(),
+});
+
+export const NftItemSchema = z.object({
+  nftId: HexHashSchema,
+  collectionId: z.string(),
+  name: z.string(),
+  description: z.string(),
+  uri: z.string(),
+  contentHash: z.string(),
+  ownerAddress: z.string(),
+  ownerHandle: z.string().nullable(),
+  creatorAddress: z.string(),
+  creatorHandle: z.string().nullable(),
+  listed: z.boolean(),
+  txid: HexHashSchema,
+  vout: z.number().int().nonnegative(),
+  scriptPubKeyHex: z.string().regex(/^[0-9a-fA-F]+$/).nullable(),
+  mintedHeight: z.number().int().nonnegative(),
+  updatedHeight: z.number().int().nonnegative(),
+});
+
+export const AllowedBuyerSchema = z.object({
+  address: z.string(),
+  handle: z.string().nullable(),
+});
+
+export const MarketListingItemSchema = z.object({
+  nftId: HexHashSchema,
+  sellerAddress: z.string(),
+  sellerHandle: z.string().nullable(),
+  priceSats: z.string().regex(/^\d+$/),
+  listedHeight: z.number().int().nonnegative(),
+  restricted: z.boolean(),
+  allowedBuyers: z.array(AllowedBuyerSchema),
+  name: z.string(),
+  description: z.string(),
+  uri: z.string(),
+  contentHash: z.string(),
+  collectionId: z.string(),
+  collectionName: z.string(),
+  creatorAddress: z.string(),
+  creatorHandle: z.string().nullable(),
+  ticketTxid: HexHashSchema.nullable(),
+  ticketVout: z.number().int().nonnegative().nullable(),
+  ticketScriptPubKeyHex: z.string().regex(/^[0-9a-fA-F]+$/).nullable(),
+});
+
+export const MyNftsResponseSchema = z.object({
+  address: z.string(),
+  nfts: z.array(NftItemSchema),
+  collections: z.array(CollectionItemSchema),
+});
+
+export const MarketListingsResponseSchema = z.object({
+  listings: z.array(MarketListingItemSchema),
+});
+
 export const ApiErrorSchema = z.object({
   error: z.string(),
   code: z.string().optional(),
@@ -162,3 +231,8 @@ export type HandleStateResponse = z.infer<typeof HandleStateResponseSchema>;
 export type ProfileResponse = z.infer<typeof ProfileResponseSchema>;
 export type UserSearchItem = z.infer<typeof UserSearchItemSchema>;
 export type SearchUsersResponse = z.infer<typeof SearchUsersResponseSchema>;
+export type CollectionItem = z.infer<typeof CollectionItemSchema>;
+export type NftItem = z.infer<typeof NftItemSchema>;
+export type MarketListingItem = z.infer<typeof MarketListingItemSchema>;
+export type MyNftsResponse = z.infer<typeof MyNftsResponseSchema>;
+export type MarketListingsResponse = z.infer<typeof MarketListingsResponseSchema>;

@@ -169,3 +169,208 @@ export function parseAssetOpReturnHex(scriptPubKeyHex: string): ParsedAssetOpRet
 export function buildHandleOpReturnHex(opcode: number, handleInput: string): string {
   return bytesToHex(buildHandleOpReturnScript(opcode, handleInput));
 }
+
+function uint256HexToLE(hexId: string): Uint8Array {
+  if (!/^[0-9a-fA-F]{64}$/.test(hexId)) {
+    throw new Error('Identificador de 256 bits inválido.');
+  }
+  const bytes = hexToBytes(hexId);
+  if (!bytes || bytes.length !== 32) {
+    throw new Error('Identificador de 256 bits inválido.');
+  }
+  return bytes.reverse();
+}
+
+function uint256LEToHex(le: Uint8Array): string {
+  return bytesToHex(new Uint8Array(le).reverse());
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((acc, p) => acc + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function encodeString8(text: string, maxLen: number, label: string): Uint8Array {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > maxLen || bytes.includes(0)) {
+    throw new Error(`${label} inválido (máximo ${maxLen} bytes).`);
+  }
+  const out = new Uint8Array(1 + bytes.length);
+  out[0] = bytes.length;
+  out.set(bytes, 1);
+  return out;
+}
+
+function encodeUint32LE(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  out[0] = value & 0xff;
+  out[1] = (value >>> 8) & 0xff;
+  out[2] = (value >>> 16) & 0xff;
+  out[3] = (value >>> 24) & 0xff;
+  return out;
+}
+
+function encodeUint64LE(value: bigint): Uint8Array {
+  const out = new Uint8Array(8);
+  let v = value;
+  for (let i = 0; i < 8; i += 1) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return out;
+}
+
+function wrapOpReturn(payload: Uint8Array): Uint8Array {
+  const push = encodePushData(payload);
+  const script = new Uint8Array(1 + push.length);
+  script[0] = 0x6a; // OP_RETURN
+  script.set(push, 1);
+  return script;
+}
+
+function assetHeader(opcode: number): Uint8Array {
+  return new Uint8Array([...ASSET_MAGIC, ASSET_PROTOCOL_VERSION, opcode]);
+}
+
+export function buildCollectionCreateOpReturnScript(params: {
+  name: string;
+  description: string;
+  maxSupply: number;
+}): Uint8Array {
+  if (params.name.trim().length < 1) throw new Error('Informe o nome da coleção.');
+  if (!Number.isInteger(params.maxSupply) || params.maxSupply < 0 || params.maxSupply > 0xffffffff) {
+    throw new Error('Quantidade máxima inválida.');
+  }
+  return wrapOpReturn(
+    concatBytes([
+      assetHeader(ASSET_OPCODES.COLLECTION_CREATE),
+      encodeString8(params.name.trim(), 64, 'Nome da coleção'),
+      encodeString8(params.description.trim(), 160, 'Descrição'),
+      encodeUint32LE(params.maxSupply),
+    ]),
+  );
+}
+
+export function buildNftMintOpReturnScript(params: {
+  collectionId?: string | null;
+  name: string;
+  description: string;
+  uri: string;
+  contentHashHex: string;
+}): Uint8Array {
+  if (params.name.trim().length < 1) throw new Error('Informe o nome do NFT.');
+  if (!/^[0-9a-fA-F]{64}$/.test(params.contentHashHex)) {
+    throw new Error('Hash SHA-256 do conteúdo inválida (64 caracteres hex).');
+  }
+  const hasCol = Boolean(params.collectionId && params.collectionId.length === 64);
+  const parts: Uint8Array[] = [
+    assetHeader(ASSET_OPCODES.NFT_MINT),
+    new Uint8Array([hasCol ? 1 : 0]),
+  ];
+  if (hasCol && params.collectionId) {
+    parts.push(uint256HexToLE(params.collectionId));
+  }
+  parts.push(
+    encodeString8(params.name.trim(), 64, 'Nome do NFT'),
+    encodeString8(params.description.trim(), 160, 'Descrição'),
+    encodeString8(params.uri.trim(), 180, 'URI'),
+    uint256HexToLE(params.contentHashHex),
+  );
+  return wrapOpReturn(concatBytes(parts));
+}
+
+export function buildNftTransferOpReturnScript(nftIdHex: string): Uint8Array {
+  return wrapOpReturn(concatBytes([assetHeader(ASSET_OPCODES.NFT_TRANSFER), uint256HexToLE(nftIdHex)]));
+}
+
+export function buildNftBurnOpReturnScript(nftIdHex: string): Uint8Array {
+  return wrapOpReturn(concatBytes([assetHeader(ASSET_OPCODES.NFT_BURN), uint256HexToLE(nftIdHex)]));
+}
+
+export function buildNftUpdateUriOpReturnScript(nftIdHex: string, newUri: string): Uint8Array {
+  return wrapOpReturn(
+    concatBytes([
+      assetHeader(ASSET_OPCODES.NFT_UPDATE_URI),
+      uint256HexToLE(nftIdHex),
+      encodeString8(newUri.trim(), 180, 'Novo link (URI)'),
+    ]),
+  );
+}
+
+export function buildMarketListOpReturnScript(params: {
+  nftIdHex: string;
+  priceSats: bigint;
+  allowedBuyerScripts: Uint8Array[];
+}): Uint8Array {
+  if (params.priceSats <= 0n) throw new Error('Preço precisa ser maior que zero.');
+  if (params.allowedBuyerScripts.length > 5) {
+    throw new Error('Máximo de 5 compradores permitidos.');
+  }
+  const parts: Uint8Array[] = [
+    assetHeader(ASSET_OPCODES.MARKET_LIST),
+    uint256HexToLE(params.nftIdHex),
+    encodeUint64LE(params.priceSats),
+    new Uint8Array([params.allowedBuyerScripts.length]),
+  ];
+  for (const s of params.allowedBuyerScripts) {
+    parts.push(new Uint8Array([s.length]), s);
+  }
+  return wrapOpReturn(concatBytes(parts));
+}
+
+export function buildMarketCancelOpReturnScript(nftIdHex: string): Uint8Array {
+  return wrapOpReturn(concatBytes([assetHeader(ASSET_OPCODES.MARKET_CANCEL), uint256HexToLE(nftIdHex)]));
+}
+
+export function buildMarketBuyOpReturnScript(nftIdHex: string): Uint8Array {
+  return wrapOpReturn(concatBytes([assetHeader(ASSET_OPCODES.MARKET_BUY), uint256HexToLE(nftIdHex)]));
+}
+
+// P2SH(OP_TRUE): anyone-can-spend buy ticket enforced by consensus to pay listing.price to seller.
+export const MARKET_BUY_TICKET_REDEEM_SCRIPT = new Uint8Array([0x51]);
+export const MARKET_BUY_TICKET_SCRIPT_SIG = new Uint8Array([0x01, 0x51]);
+export const MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX = 'a914da1745e9b549bd0bfa1a569971c77eba30cd5a4b87';
+
+export function parseNftIdFromAssetOpReturnHex(scriptPubKeyHex: string): { opcode: number; nftId?: string } | null {
+  const bytes = hexToBytes(scriptPubKeyHex);
+  if (!bytes || bytes.length < 8 || bytes[0] !== 0x6a) return null;
+  let offset = 1;
+  const pushOp = bytes[offset++];
+  if (pushOp === undefined) return null;
+  let dataLen = 0;
+  if (pushOp <= 75) {
+    dataLen = pushOp;
+  } else if (pushOp === 0x4c) {
+    dataLen = bytes[offset++] ?? 0;
+  } else if (pushOp === 0x4d) {
+    dataLen = (bytes[offset++] ?? 0) | ((bytes[offset++] ?? 0) << 8);
+  } else {
+    return null;
+  }
+  if (offset + dataLen > bytes.length || dataLen < 6) return null;
+  const data = bytes.subarray(offset, offset + dataLen);
+  if (
+    data[0] !== ASSET_MAGIC[0] ||
+    data[1] !== ASSET_MAGIC[1] ||
+    data[2] !== ASSET_MAGIC[2] ||
+    data[3] !== ASSET_MAGIC[3]
+  ) {
+    return null;
+  }
+  const opcode = data[5] ?? 0;
+  if (
+    (opcode === ASSET_OPCODES.MARKET_LIST ||
+      opcode === ASSET_OPCODES.MARKET_CANCEL ||
+      opcode === ASSET_OPCODES.MARKET_BUY) &&
+    data.length >= 38
+  ) {
+    return { opcode, nftId: uint256LEToHex(data.subarray(6, 38)) };
+  }
+  return { opcode };
+}

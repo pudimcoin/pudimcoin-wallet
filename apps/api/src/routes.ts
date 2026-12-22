@@ -8,6 +8,8 @@ import {
   HandleParamSchema,
   HandleStateResponseSchema,
   HistoryResponseSchema,
+  MarketListingsResponseSchema,
+  MyNftsResponseSchema,
   ProfileResponseSchema,
   ResolveHandleResponseSchema,
   SearchUsersResponseSchema,
@@ -196,6 +198,87 @@ export function registerRoutes(
         nftCount: u.nft_count ?? 0,
       })),
     });
+  });
+
+  app.get('/api/address/:address/nfts', async (req, reply) => {
+    const parsed = AddressParamSchema.safeParse(req.params);
+    if (!parsed.success) return reply.status(400).send({ error: 'Invalid address', code: 'BAD_ADDRESS' });
+
+    const { address } = parsed.data;
+    const valid = await rpc.validateAddress(address).catch(() => false);
+    if (!valid) return reply.status(400).send({ error: 'Invalid Pudimcoin address', code: 'BAD_ADDRESS' });
+
+    const [allNfts, allCollections] = await Promise.all([rpc.listNfts(1000, 0), rpc.listCollections(1000, 0)]);
+
+    const nfts = allNfts
+      .filter((n) => n.active && n.owner_address === address)
+      .map((n) => ({
+        nftId: n.nft_id,
+        collectionId: n.collection_id ?? '',
+        name: n.name,
+        description: n.description,
+        uri: n.uri,
+        contentHash: n.content_hash ?? '',
+        ownerAddress: n.owner_address,
+        ownerHandle: n.owner_handle || null,
+        creatorAddress: n.creator_address,
+        creatorHandle: n.creator_handle || null,
+        listed: Boolean(n.listed),
+        txid: n.txid,
+        vout: n.vout,
+        scriptPubKeyHex: indexer.getUtxoScriptHex(n.txid, n.vout),
+        mintedHeight: n.minted_height,
+        updatedHeight: n.updated_height,
+      }));
+
+    const collections = allCollections
+      .filter((c) => c.active && c.creator_address === address)
+      .map((c) => ({
+        collectionId: c.collection_id,
+        name: c.name,
+        description: c.description,
+        creatorAddress: c.creator_address,
+        maxSupply: c.max_supply,
+        mintedCount: c.minted_count,
+        txid: c.txid,
+        vout: c.vout,
+        scriptPubKeyHex: indexer.getUtxoScriptHex(c.txid, c.vout),
+        createdHeight: c.created_height,
+        active: c.active,
+      }));
+
+    return MyNftsResponseSchema.parse({ address, nfts, collections });
+  });
+
+  app.get('/api/marketplace', async () => {
+    const rawListings = await rpc.listListings(1000, 0);
+    const listings = rawListings.map((l) => {
+      const ticket = indexer.getMarketTicket(l.nft_id);
+      return {
+        nftId: l.nft_id,
+        sellerAddress: l.seller_address,
+        sellerHandle: l.seller_handle || null,
+        priceSats: BigInt(Math.round(l.price * 100_000_000)).toString(),
+        listedHeight: l.listed_height,
+        restricted: Boolean(l.restricted),
+        allowedBuyers: (l.allowed_buyers ?? []).map((b) => ({
+          address: b.address,
+          handle: b.handle || null,
+        })),
+        name: l.name ?? '',
+        description: l.description ?? '',
+        uri: l.uri ?? '',
+        contentHash: l.content_hash ?? '',
+        collectionId: l.collection_id ?? '',
+        collectionName: l.collection_name ?? '',
+        creatorAddress: l.creator_address ?? l.seller_address,
+        creatorHandle: l.creator_handle || null,
+        ticketTxid: ticket?.ticket_txid ?? null,
+        ticketVout: ticket?.ticket_vout ?? null,
+        ticketScriptPubKeyHex: ticket ? indexer.getUtxoScriptHex(ticket.ticket_txid, ticket.ticket_vout) : null,
+      };
+    });
+    return MarketListingsResponseSchema.parse({ listings });
   });
 
   app.get('/api/address/:address/events', async (req, reply) => {

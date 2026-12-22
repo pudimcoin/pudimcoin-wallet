@@ -71,6 +71,56 @@ export interface RpcSearchUserItem {
   nft_count: number;
 }
 
+export interface RpcCollectionItem {
+  collection_id: string;
+  name: string;
+  description: string;
+  creator_address: string;
+  max_supply: number;
+  minted_count: number;
+  txid: string;
+  vout: number;
+  created_height: number;
+  active: boolean;
+}
+
+export interface RpcNftItem {
+  nft_id: string;
+  collection_id: string;
+  name: string;
+  description: string;
+  uri: string;
+  content_hash: string;
+  owner_address: string;
+  creator_address: string;
+  owner_handle: string;
+  creator_handle: string;
+  listed: boolean;
+  txid: string;
+  vout: number;
+  minted_height: number;
+  updated_height: number;
+  active: boolean;
+}
+
+export interface RpcListingItem {
+  nft_id: string;
+  seller_address: string;
+  seller_handle: string;
+  price: number;
+  listed_height: number;
+  restricted: boolean;
+  allowed_buyers: Array<{ address: string; handle: string }>;
+  name?: string;
+  description?: string;
+  uri?: string;
+  content_hash?: string;
+  collection_id?: string;
+  collection_name?: string;
+  creator_address?: string;
+  creator_handle?: string;
+}
+
 export class PudimRpcClient {
   private readonly authHeader: string;
   private nextId = 1;
@@ -178,6 +228,18 @@ export class PudimRpcClient {
 
   async searchUsers(query: string, count = 30): Promise<RpcSearchUserItem[]> {
     return this.call<RpcSearchUserItem[]>('searchusers', [query, count]);
+  }
+
+  async listNfts(count = 1000, skip = 0): Promise<RpcNftItem[]> {
+    return this.call<RpcNftItem[]>('listnfts', [count, skip]);
+  }
+
+  async listCollections(count = 1000, skip = 0): Promise<RpcCollectionItem[]> {
+    return this.call<RpcCollectionItem[]>('listcollections', [count, skip]);
+  }
+
+  async listListings(count = 1000, skip = 0): Promise<RpcListingItem[]> {
+    return this.call<RpcListingItem[]>('listlistings', [count, skip]);
   }
 
   async getAddressHandle(address: string): Promise<string | null> {

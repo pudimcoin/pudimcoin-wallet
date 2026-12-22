@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { ASSET_OPCODES, getBip84Path, isAssetOpReturnHex, PUDIM_NETWORKS } from './network.js';
 import {
   buildHandleOpReturnHex,
+  buildMarketListOpReturnScript,
   buildProfileBioOpReturnScript,
   isValidHandle,
+  MARKET_BUY_TICKET_REDEEM_SCRIPT,
+  MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX,
   parseAssetOpReturnHex,
+  parseNftIdFromAssetOpReturnHex,
 } from './protocol.js';
 
 test('network prefixes match Pudimcoin chainparams', () => {
@@ -42,4 +47,23 @@ test('encodes and parses handle and bio OP_RETURN scripts matching protocol.cpp'
   assert.equal(isValidHandle('.abc'), false);
   assert.equal(isValidHandle('a..b'), false);
   assert.equal(isValidHandle('pudim_2026'), true);
+});
+
+test('verifies P2SH(OP_TRUE) buy ticket script and NFT id round-trip', () => {
+  const hash160 = createHash('ripemd160')
+    .update(createHash('sha256').update(MARKET_BUY_TICKET_REDEEM_SCRIPT).digest())
+    .digest('hex');
+  assert.equal(MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX, `a914${hash160}87`);
+
+  const nftId = '0123456789abcdef'.repeat(4);
+  const script = buildMarketListOpReturnScript({
+    nftIdHex: nftId,
+    priceSats: 250_000_000n,
+    allowedBuyerScripts: [],
+  });
+  const scriptHex = Array.from(script, (b) => b.toString(16).padStart(2, '0')).join('');
+  assert.deepEqual(parseNftIdFromAssetOpReturnHex(scriptHex), {
+    opcode: ASSET_OPCODES.MARKET_LIST,
+    nftId,
+  });
 });

@@ -7,10 +7,21 @@ import {
   ASSET_FEES,
   ASSET_OPCODES,
   ASSET_UTXO_VALUE,
+  buildCollectionCreateOpReturnScript,
   buildHandleOpReturnScript,
+  buildMarketBuyOpReturnScript,
+  buildMarketCancelOpReturnScript,
+  buildMarketListOpReturnScript,
+  buildNftBurnOpReturnScript,
+  buildNftMintOpReturnScript,
+  buildNftTransferOpReturnScript,
+  buildNftUpdateUriOpReturnScript,
   buildProfileBioOpReturnScript,
   DUST_THRESHOLD_SATS,
   getBip84Path,
+  MARKET_BUY_TICKET_REDEEM_SCRIPT,
+  MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX,
+  MARKET_BUY_TICKET_SCRIPT_SIG,
   PUDIM_NETWORKS,
   type PudimNetworkId,
   type Utxo,
@@ -189,12 +200,18 @@ interface OutPointInput {
   scriptPubKeyHex?: string | null;
 }
 
+interface FixedOutput {
+  address?: string;
+  script?: Uint8Array;
+  amountSats: bigint;
+}
+
 function buildAssetOpTx(params: {
   account: DerivedAccount;
   utxos: Utxo[];
   opReturnScript: Uint8Array;
   opReturnValueSats?: bigint;
-  fixedOutputs?: Array<{ address: string; amountSats: bigint }>;
+  fixedOutputs?: FixedOutput[];
   requiredAssetInput?: OutPointInput;
   minChangeSats?: bigint;
   feeRateSatPerVbyte: number;
@@ -288,7 +305,11 @@ function buildAssetOpTx(params: {
   // Consensus requires OP_RETURN at vout[0] for all PDM\0 operations.
   tx.addOutput({ script: opReturnScript, amount: opReturnValueSats });
   for (const out of fixedOutputs) {
-    tx.addOutputAddress(out.address.trim(), out.amountSats, network);
+    if (out.script) {
+      tx.addOutput({ script: out.script, amount: out.amountSats });
+    } else if (out.address) {
+      tx.addOutputAddress(out.address.trim(), out.amountSats, network);
+    }
   }
   if (changeSats >= minChangeSats) {
     tx.addOutputAddress(account.address, changeSats, network);
@@ -428,4 +449,265 @@ export function buildProfileSetBioTx(params: {
     minChangeSats: ASSET_UTXO_VALUE,
     feeRateSatPerVbyte: params.feeRateSatPerVbyte,
   });
+}
+
+export function addressToOutputScript(address: string, networkId: PudimNetworkId): Uint8Array {
+  const decoded = btc.Address(PUDIM_NETWORKS[networkId]).decode(address.trim());
+  return btc.OutScript.encode(decoded);
+}
+
+export function buildCollectionCreateTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  name: string;
+  description: string;
+  maxSupply: number;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildCollectionCreateOpReturnScript({
+      name: params.name,
+      description: params.description,
+      maxSupply: params.maxSupply,
+    }),
+    opReturnValueSats: ASSET_FEES.collectionCreate,
+    fixedOutputs: [{ address: params.account.address, amountSats: ASSET_UTXO_VALUE }],
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildNftMintTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  collectionOutpoint?: OutPointInput;
+  collectionId?: string | null;
+  name: string;
+  description: string;
+  uri: string;
+  contentHashHex: string;
+  recipientAddress?: string;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  const recipient = (params.recipientAddress?.trim() || params.account.address);
+  if (!isValidPudimAddress(recipient, params.account.network)) {
+    throw new Error('Endereço destinatário inválido.');
+  }
+  const hasCol = Boolean(params.collectionId && params.collectionOutpoint);
+  const fixedOutputs: FixedOutput[] = [{ address: recipient, amountSats: ASSET_UTXO_VALUE }];
+  if (hasCol) {
+    fixedOutputs.push({ address: params.account.address, amountSats: ASSET_UTXO_VALUE });
+  }
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildNftMintOpReturnScript({
+      collectionId: hasCol ? params.collectionId : null,
+      name: params.name,
+      description: params.description,
+      uri: params.uri,
+      contentHashHex: params.contentHashHex,
+    }),
+    opReturnValueSats: ASSET_FEES.nftMint,
+    fixedOutputs,
+    requiredAssetInput: hasCol ? params.collectionOutpoint : undefined,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildNftTransferTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  nftId: string;
+  nftOutpoint: OutPointInput;
+  toAddress: string;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  if (!isValidPudimAddress(params.toAddress, params.account.network)) {
+    throw new Error('Endereço de destino inválido.');
+  }
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildNftTransferOpReturnScript(params.nftId),
+    fixedOutputs: [{ address: params.toAddress.trim(), amountSats: ASSET_UTXO_VALUE }],
+    requiredAssetInput: params.nftOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildNftUpdateUriTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  nftId: string;
+  nftOutpoint: OutPointInput;
+  newUri: string;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildNftUpdateUriOpReturnScript(params.nftId, params.newUri),
+    fixedOutputs: [{ address: params.account.address, amountSats: ASSET_UTXO_VALUE }],
+    requiredAssetInput: params.nftOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildNftBurnTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  nftId: string;
+  nftOutpoint: OutPointInput;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildNftBurnOpReturnScript(params.nftId),
+    requiredAssetInput: params.nftOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildMarketListTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  nftId: string;
+  nftOutpoint: OutPointInput;
+  priceSats: bigint;
+  allowedBuyerAddresses: string[];
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  const allowedBuyerScripts = params.allowedBuyerAddresses.map((addr) =>
+    addressToOutputScript(addr, params.account.network),
+  );
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildMarketListOpReturnScript({
+      nftIdHex: params.nftId,
+      priceSats: params.priceSats,
+      allowedBuyerScripts,
+    }),
+    fixedOutputs: [
+      { address: params.account.address, amountSats: ASSET_UTXO_VALUE },
+      { script: hex.decode(MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX), amountSats: ASSET_UTXO_VALUE },
+    ],
+    requiredAssetInput: params.nftOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildMarketCancelTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  nftId: string;
+  sellerListingOutpoint: OutPointInput;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildMarketCancelOpReturnScript(params.nftId),
+    fixedOutputs: [{ address: params.account.address, amountSats: ASSET_UTXO_VALUE }],
+    requiredAssetInput: params.sellerListingOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildMarketBuyTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  nftId: string;
+  ticketOutpoint: OutPointInput;
+  sellerAddress: string;
+  priceSats: bigint;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  const { account, nftId, ticketOutpoint, sellerAddress, priceSats, feeRateSatPerVbyte } = params;
+  const network = PUDIM_NETWORKS[account.network];
+  const senderScript = btc.p2wpkh(account.publicKey, network).script;
+  const feeRate = BigInt(Math.max(1, Math.ceil(feeRateSatPerVbyte)));
+  const opReturnScript = buildMarketBuyOpReturnScript(nftId);
+
+  const requiredOutTotal = ASSET_UTXO_VALUE + priceSats;
+  const ticketValue = ticketOutpoint.valueSats ?? ASSET_UTXO_VALUE;
+  const spendable = selectSpendableUtxos(params.utxos);
+
+  const selected: Utxo[] = [];
+  let totalIn = ticketValue;
+  let feeSats = 0n;
+  let changeSats = 0n;
+  const extraVbytes = BigInt(opReturnScript.length + 30);
+
+  for (const u of spendable) {
+    selected.push(u);
+    totalIn += BigInt(u.valueSats);
+    const inputCount = 1 + selected.length;
+    const feeWithChange = (estimateVbytes(inputCount, 4) + extraVbytes) * feeRate;
+    const feeNoChange = (estimateVbytes(inputCount, 3) + extraVbytes) * feeRate;
+    if (totalIn >= requiredOutTotal + feeWithChange) {
+      feeSats = feeWithChange;
+      changeSats = totalIn - requiredOutTotal - feeWithChange;
+      if (changeSats < DUST_THRESHOLD_SATS) {
+        feeSats = totalIn - requiredOutTotal;
+        changeSats = 0n;
+      }
+      break;
+    }
+    if (totalIn >= requiredOutTotal + feeNoChange) {
+      feeSats = totalIn - requiredOutTotal;
+      changeSats = 0n;
+      break;
+    }
+  }
+
+  if (feeSats === 0n) {
+    throw new Error('Saldo disponível insuficiente para comprar este NFT (incluindo taxa da rede).');
+  }
+
+  const tx = new btc.Transaction({ allowUnknownOutputs: true });
+  // Input 0 spends the P2SH(OP_TRUE) buy ticket without a user signature.
+  tx.addInput({
+    txid: hex.decode(ticketOutpoint.txid),
+    index: ticketOutpoint.vout,
+    witnessUtxo: {
+      script: hex.decode(MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX),
+      amount: ticketValue,
+    },
+    redeemScript: MARKET_BUY_TICKET_REDEEM_SCRIPT,
+  });
+
+  for (const u of selected) {
+    tx.addInput({
+      txid: hex.decode(u.txid),
+      index: u.vout,
+      witnessUtxo: {
+        script: u.scriptPubKeyHex ? hex.decode(u.scriptPubKeyHex) : senderScript,
+        amount: BigInt(u.valueSats),
+      },
+    });
+  }
+
+  tx.addOutput({ script: opReturnScript, amount: 0n });
+  tx.addOutputAddress(account.address, ASSET_UTXO_VALUE, network);
+  tx.addOutputAddress(sellerAddress.trim(), priceSats, network);
+  if (changeSats >= DUST_THRESHOLD_SATS) {
+    tx.addOutputAddress(account.address, changeSats, network);
+  }
+
+  for (let i = 1; i <= selected.length; i += 1) {
+    tx.signIdx(account.privateKey, i);
+    tx.finalizeIdx(i);
+  }
+  tx.updateInput(0, { finalScriptSig: MARKET_BUY_TICKET_SCRIPT_SIG });
+
+  return {
+    rawTxHex: hex.encode(tx.extract()),
+    feeSats,
+    changeSats,
+    inputCount: 1 + selected.length,
+  };
 }

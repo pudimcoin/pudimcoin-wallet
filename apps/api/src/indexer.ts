@@ -5,7 +5,9 @@ import {
   ASSET_OPCODES,
   ASSET_UTXO_VALUE,
   COINBASE_MATURITY,
+  MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX,
   parseAssetOpReturnHex,
+  parseNftIdFromAssetOpReturnHex,
   type HandleOffer,
   type TxHistoryItem,
   type Utxo,
@@ -47,6 +49,14 @@ interface HandleOfferRow {
   owner_vout: number;
   offer_txid: string;
   offer_vout: number;
+  height: number;
+}
+
+interface MarketTicketRow {
+  nft_id: string;
+  seller_address: string;
+  ticket_txid: string;
+  ticket_vout: number;
   height: number;
 }
 
@@ -158,6 +168,22 @@ export class ChainIndexer {
         prev_json TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_handle_offer_undo_height ON handle_offer_undo(height);
+
+      CREATE TABLE IF NOT EXISTS market_tickets (
+        nft_id TEXT PRIMARY KEY,
+        seller_address TEXT NOT NULL,
+        ticket_txid TEXT NOT NULL,
+        ticket_vout INTEGER NOT NULL,
+        height INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS market_ticket_undo (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        height INTEGER NOT NULL,
+        nft_id TEXT NOT NULL,
+        prev_json TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_market_ticket_undo_height ON market_ticket_undo(height);
     `);
   }
 
@@ -287,6 +313,23 @@ export class ChainIndexer {
         }
       }
       this.db.prepare('DELETE FROM handle_offer_undo WHERE height = ?').run(height);
+      const ticketUndoRows = this.db
+        .prepare('SELECT nft_id, prev_json FROM market_ticket_undo WHERE height = ? ORDER BY id DESC')
+        .all(height) as Array<{ nft_id: string; prev_json: string | null }>;
+      for (const u of ticketUndoRows) {
+        if (!u.prev_json) {
+          this.db.prepare('DELETE FROM market_tickets WHERE nft_id = ?').run(u.nft_id);
+        } else {
+          const prev = JSON.parse(u.prev_json) as MarketTicketRow;
+          this.db
+            .prepare(
+              `INSERT OR REPLACE INTO market_tickets(nft_id, seller_address, ticket_txid, ticket_vout, height)
+               VALUES (?, ?, ?, ?, ?)`,
+            )
+            .run(prev.nft_id, prev.seller_address, prev.ticket_txid, prev.ticket_vout, prev.height);
+        }
+      }
+      this.db.prepare('DELETE FROM market_ticket_undo WHERE height = ?').run(height);
       this.db.prepare('UPDATE utxos SET spent_txid = NULL, spent_height = NULL WHERE spent_height = ?').run(height);
       this.db.prepare('DELETE FROM utxos WHERE height = ?').run(height);
       this.db.prepare('DELETE FROM tx_history WHERE height = ?').run(height);
@@ -318,6 +361,13 @@ export class ChainIndexer {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const deleteOffer = this.db.prepare('DELETE FROM handle_offers WHERE handle = ?');
+    const getTicket = this.db.prepare('SELECT * FROM market_tickets WHERE nft_id = ?');
+    const insertTicketUndo = this.db.prepare('INSERT INTO market_ticket_undo(height, nft_id, prev_json) VALUES (?, ?, ?)');
+    const upsertTicket = this.db.prepare(`
+      INSERT OR REPLACE INTO market_tickets(nft_id, seller_address, ticket_txid, ticket_vout, height)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    const deleteTicket = this.db.prepare('DELETE FROM market_tickets WHERE nft_id = ?');
 
     const apply = this.db.transaction(() => {
       insertBlock.run(block.height, block.hash, block.time);
@@ -387,6 +437,29 @@ export class ChainIndexer {
         for (const [addr, delta] of deltas) {
           insertHistory.run(tx.txid, addr, delta.toString(), block.height, block.time, isAssetTx ? 1 : 0);
           touched.add(addr);
+        }
+
+        for (const o of tx.vout) {
+          const parsedNft = parseNftIdFromAssetOpReturnHex(o.scriptPubKey.hex);
+          if (!parsedNft?.nftId) continue;
+          if (parsedNft.opcode === ASSET_OPCODES.MARKET_LIST && tx.vout.length >= 3) {
+            const sellerAddr = extractAddress(tx.vout[1]!);
+            if (sellerAddr && tx.vout[2]!.scriptPubKey.hex.toLowerCase() === MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX) {
+              const prev = getTicket.get(parsedNft.nftId) as MarketTicketRow | undefined;
+              insertTicketUndo.run(block.height, parsedNft.nftId, prev ? JSON.stringify(prev) : null);
+              upsertTicket.run(parsedNft.nftId, sellerAddr, tx.txid, 2, block.height);
+            }
+          } else if (
+            parsedNft.opcode === ASSET_OPCODES.MARKET_CANCEL ||
+            parsedNft.opcode === ASSET_OPCODES.MARKET_BUY
+          ) {
+            const prev = getTicket.get(parsedNft.nftId) as MarketTicketRow | undefined;
+            if (prev) {
+              insertTicketUndo.run(block.height, parsedNft.nftId, JSON.stringify(prev));
+              deleteTicket.run(parsedNft.nftId);
+            }
+          }
+          break;
         }
       }
     });
@@ -625,5 +698,12 @@ export class ChainIndexer {
       incomingOffers: inRows.map(toOffer),
       outgoingOffer: outRow ? toOffer(outRow) : null,
     };
+  }
+
+  getMarketTicket(nftId: string): MarketTicketRow | null {
+    const row = this.db.prepare('SELECT * FROM market_tickets WHERE nft_id = ?').get(nftId) as
+      | MarketTicketRow
+      | undefined;
+    return row ?? null;
   }
 }
