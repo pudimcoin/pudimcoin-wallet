@@ -718,7 +718,7 @@ export function App() {
   const assetProtectedSats = BigInt(balance?.assetProtectedSats ?? '0');
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-2xl flex-col pb-24 sm:pb-8">
+    <div className="mx-auto flex min-h-dvh max-w-3xl flex-col pb-24 sm:pb-8">
       <header className="sticky top-0 z-10 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-3 backdrop-blur dark:border-stone-800 dark:bg-stone-900/90">
         <div className="flex items-center gap-2.5">
           <BrandLogo size={32} />
@@ -740,12 +740,12 @@ export function App() {
         </div>
       </header>
 
-      <nav className="hidden gap-1 overflow-x-auto border-b border-stone-200 bg-white px-4 py-2 sm:flex dark:border-stone-800 dark:bg-stone-900">
+      <nav className="hidden flex-wrap justify-center gap-1 border-b border-stone-200 bg-white px-3 py-2 sm:flex dark:border-stone-800 dark:bg-stone-900">
         {navItems.map(({ id, label, icon: Icon, badge }) => (
           <button
             key={id}
             onClick={() => setTab(id)}
-            className={`relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+            className={`relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition ${
               tab === id
                 ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
                 : 'text-stone-600 hover:bg-stone-100 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-100'
