@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Check,
@@ -9,9 +10,11 @@ import {
   Home,
   KeyRound,
   Lock,
+  Moon,
   RefreshCw,
   Settings,
   ShieldCheck,
+  Sun,
   Trash2,
   Wallet,
 } from 'lucide-react';
@@ -46,22 +49,18 @@ import {
 } from './lib/wallet';
 
 type TabId = 'home' | 'send' | 'receive' | 'history' | 'settings';
-type OnboardingStep = 'welcome' | 'create-show' | 'create-verify' | 'create-password' | 'import';
+type OnboardingStep = 'welcome' | 'create-show' | 'create-password' | 'import';
 
 const AUTO_LOCK_MS = 10 * 60 * 1000;
 const MIN_PASSWORD_LEN = 8;
 
-function pickVerifyIndices(wordCount: number): number[] {
-  const chosen = new Set<number>();
-  const buf = new Uint32Array(1);
-  while (chosen.size < 3) {
-    crypto.getRandomValues(buf);
-    chosen.add((buf[0] ?? 0) % wordCount);
-  }
-  return Array.from(chosen).sort((a, b) => a - b);
-}
+const INPUT_CLASS =
+  'w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:border-amber-500 dark:focus:ring-amber-900/60 disabled:bg-stone-100 dark:disabled:bg-stone-800/50';
 
 export function App() {
+  const [darkMode, setDarkMode] = useState<boolean>(() =>
+    document.documentElement.classList.contains('dark'),
+  );
   const [vault, setVault] = useState<EncryptedVault | null>(null);
   const [vaultChecked, setVaultChecked] = useState(false);
   const [mnemonic, setMnemonic] = useState<string | null>(null);
@@ -73,8 +72,6 @@ export function App() {
   const [step, setStep] = useState<OnboardingStep>('welcome');
   const [draftWords, setDraftWords] = useState<string[]>([]);
   const [wordCount, setWordCount] = useState<12 | 24>(12);
-  const [verifyIndices, setVerifyIndices] = useState<number[]>([]);
-  const [verifyAnswers, setVerifyAnswers] = useState<Record<number, string>>({});
   const [importInput, setImportInput] = useState('');
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
@@ -108,6 +105,15 @@ export function App() {
   const [deleteConfirm, setDeleteConfirm] = useState(false);
 
   const lastActivityRef = useRef<number>(Date.now());
+
+  const toggleTheme = useCallback(() => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle('dark', next);
+      localStorage.setItem('pudim-theme', next ? 'dark' : 'light');
+      return next;
+    });
+  }, []);
 
   const account: DerivedAccount | null = useMemo(() => {
     if (!mnemonic) return null;
@@ -173,7 +179,7 @@ export function App() {
       setQrDataUrl(null);
       return;
     }
-    void QRCode.toDataURL(account.address, { margin: 1, width: 220, color: { dark: '#1c1917', light: '#ffffff' } })
+    void QRCode.toDataURL(account.address, { margin: 2, width: 220, color: { dark: '#1c1917', light: '#ffffff' } })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(null));
   }, [account]);
@@ -215,27 +221,11 @@ export function App() {
   function startCreate(words: 12 | 24) {
     setWordCount(words);
     const phrase = createMnemonic(words);
-    const list = phrase.split(' ');
-    setDraftWords(list);
-    setVerifyIndices(pickVerifyIndices(list.length));
-    setVerifyAnswers({});
+    setDraftWords(phrase.split(' '));
     setPassword('');
     setPasswordConfirm('');
     setAuthError(null);
     setStep('create-show');
-  }
-
-  function handleVerifyWords() {
-    for (const idx of verifyIndices) {
-      const expected = draftWords[idx];
-      const typed = (verifyAnswers[idx] ?? '').trim().toLowerCase();
-      if (!expected || typed !== expected) {
-        setAuthError(`A palavra #${idx + 1} não confere. Verifique suas anotações.`);
-        return;
-      }
-    }
-    setAuthError(null);
-    setStep('create-password');
   }
 
   async function handleSaveNewWallet() {
@@ -404,6 +394,17 @@ export function App() {
     setStep('welcome');
   }
 
+  const themeButton = (
+    <Button
+      variant="ghost"
+      onClick={toggleTheme}
+      title={darkMode ? 'Tema claro' : 'Tema escuro'}
+      aria-label={darkMode ? 'Ativar tema claro' : 'Ativar tema escuro'}
+    >
+      {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+    </Button>
+  );
+
   if (!vaultChecked) {
     return (
       <div className="flex min-h-dvh items-center justify-center">
@@ -414,11 +415,13 @@ export function App() {
 
   if (!vault) {
     return (
-      <div className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-4 py-8">
+      <div className="relative mx-auto flex min-h-dvh max-w-md flex-col justify-center px-4 py-8">
+        <div className="absolute top-4 right-4">{themeButton}</div>
+
         <div className="mb-6 flex flex-col items-center gap-2 text-center">
           <BrandLogo size={56} />
           <h1 className="text-2xl font-bold tracking-tight">Pudimcoin Wallet</h1>
-          <p className="text-sm text-stone-500">
+          <p className="text-sm text-stone-500 dark:text-stone-400">
             Autocustodial, leve e segura. Suas chaves nunca saem deste aparelho.
           </p>
         </div>
@@ -453,9 +456,17 @@ export function App() {
           {step === 'create-show' && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-lg font-semibold">Anote sua frase de recuperação</h2>
-                <p className="mt-1 text-xs text-stone-600">
-                  Guarde estas {wordCount} palavras em papel, em lugar seguro. Quem tiver esta frase controla suas moedas.
+                <h2 className="text-lg font-semibold">Sua frase de recuperação ({wordCount} palavras)</h2>
+                <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
+                  Você pode avançar agora, mas recomendamos salvar estas palavras antes de receber moedas.
+                </p>
+              </div>
+              <div className="flex gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/50 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <p>
+                  <strong>Importante:</strong> anote esta frase em local seguro e nunca compartilhe. Se você perder acesso
+                  a este aparelho ou esquecer sua senha, ela é a <strong>única forma</strong> de recuperar sua conta e seus
+                  ativos.
                 </p>
               </div>
               <MnemonicGrid words={draftWords} />
@@ -463,39 +474,7 @@ export function App() {
                 <Button variant="secondary" onClick={() => setStep('welcome')}>
                   Voltar
                 </Button>
-                <Button fullWidth onClick={() => setStep('create-verify')}>
-                  Já anotei, confirmar
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {step === 'create-verify' && (
-            <div className="space-y-4">
-              <div>
-                <h2 className="text-lg font-semibold">Confirme suas palavras</h2>
-                <p className="mt-1 text-xs text-stone-600">Digite as 3 palavras pedidas para garantir que anotou certo.</p>
-              </div>
-              {verifyIndices.map((idx) => (
-                <label key={idx} className="block">
-                  <span className="mb-1 block text-xs font-medium text-stone-700">Palavra #{idx + 1}</span>
-                  <input
-                    type="text"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={verifyAnswers[idx] ?? ''}
-                    onChange={(e) => setVerifyAnswers((prev) => ({ ...prev, [idx]: e.target.value }))}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
-                  />
-                </label>
-              ))}
-              {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
-              <div className="flex gap-2">
-                <Button variant="secondary" onClick={() => setStep('create-show')}>
-                  Voltar
-                </Button>
-                <Button fullWidth onClick={handleVerifyWords}>
+                <Button fullWidth onClick={() => setStep('create-password')}>
                   Continuar
                 </Button>
               </div>
@@ -506,7 +485,7 @@ export function App() {
             <div className="space-y-4">
               <div>
                 <h2 className="text-lg font-semibold">Crie uma senha local</h2>
-                <p className="mt-1 text-xs text-stone-600">
+                <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
                   Ela criptografa sua carteira neste aparelho (AES-256-GCM). Não podemos recuperá-la se esquecer.
                 </p>
               </div>
@@ -515,19 +494,24 @@ export function App() {
                 placeholder="Senha (mínimo 8 caracteres)"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+                className={INPUT_CLASS}
               />
               <input
                 type="password"
                 placeholder="Repita a senha"
                 value={passwordConfirm}
                 onChange={(e) => setPasswordConfirm(e.target.value)}
-                className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+                className={INPUT_CLASS}
               />
-              {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
-              <Button fullWidth disabled={busy} onClick={() => void handleSaveNewWallet()}>
-                {busy ? 'Criptografando...' : 'Finalizar e abrir carteira'}
-              </Button>
+              {authError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{authError}</p>}
+              <div className="flex gap-2">
+                <Button variant="secondary" onClick={() => setStep('create-show')}>
+                  Voltar
+                </Button>
+                <Button fullWidth disabled={busy} onClick={() => void handleSaveNewWallet()}>
+                  {busy ? 'Criptografando...' : 'Finalizar e abrir carteira'}
+                </Button>
+              </div>
             </div>
           )}
 
@@ -535,7 +519,9 @@ export function App() {
             <div className="space-y-4">
               <div>
                 <h2 className="text-lg font-semibold">Importar carteira</h2>
-                <p className="mt-1 text-xs text-stone-600">Cole ou digite suas 12 ou 24 palavras separadas por espaço.</p>
+                <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
+                  Cole ou digite suas 12 ou 24 palavras separadas por espaço.
+                </p>
               </div>
               <textarea
                 rows={3}
@@ -545,23 +531,23 @@ export function App() {
                 placeholder="palavra1 palavra2 palavra3 ..."
                 value={importInput}
                 onChange={(e) => setImportInput(e.target.value)}
-                className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-mono outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+                className={`${INPUT_CLASS} font-mono`}
               />
               <input
                 type="password"
                 placeholder="Nova senha local (mínimo 8 caracteres)"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+                className={INPUT_CLASS}
               />
               <input
                 type="password"
                 placeholder="Repita a senha"
                 value={passwordConfirm}
                 onChange={(e) => setPasswordConfirm(e.target.value)}
-                className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+                className={INPUT_CLASS}
               />
-              {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
+              {authError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{authError}</p>}
               <div className="flex gap-2">
                 <Button variant="secondary" onClick={() => setStep('welcome')}>
                   Voltar
@@ -579,11 +565,13 @@ export function App() {
 
   if (!mnemonic || !account) {
     return (
-      <div className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-4 py-8">
+      <div className="relative mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-4 py-8">
+        <div className="absolute top-4 right-4">{themeButton}</div>
+
         <div className="mb-6 flex flex-col items-center gap-2 text-center">
           <BrandLogo size={52} />
           <h1 className="text-xl font-bold">Pudimcoin Wallet</h1>
-          <p className="text-xs text-stone-500">Digite sua senha para desbloquear.</p>
+          <p className="text-xs text-stone-500 dark:text-stone-400">Digite sua senha para desbloquear.</p>
         </div>
         <Card>
           <form
@@ -599,9 +587,9 @@ export function App() {
               placeholder="Sua senha local"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+              className={INPUT_CLASS}
             />
-            {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
+            {authError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{authError}</p>}
             <Button type="submit" fullWidth disabled={busy || password.length === 0}>
               <Lock className="h-4 w-4" />
               {busy ? 'Desbloqueando...' : 'Desbloquear'}
@@ -627,17 +615,18 @@ export function App() {
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-2xl flex-col pb-24 sm:pb-8">
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-3 backdrop-blur">
+      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-3 backdrop-blur dark:border-stone-800 dark:bg-stone-900/90">
         <div className="flex items-center gap-2.5">
           <BrandLogo size={32} />
           <div>
             <p className="text-sm font-bold leading-tight">Pudimcoin</p>
-            <p className="text-[11px] text-stone-500">
+            <p className="text-[11px] text-stone-500 dark:text-stone-400">
               {status ? `${status.network} · bloco ${status.indexedHeight}` : statusError ? 'Offline' : 'Conectando...'}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-1">
+          {themeButton}
           <Button variant="ghost" onClick={() => void refreshWallet()} title="Atualizar">
             <RefreshCw className={`h-4 w-4 ${syncingWallet ? 'animate-spin' : ''}`} />
           </Button>
@@ -647,13 +636,15 @@ export function App() {
         </div>
       </header>
 
-      <nav className="hidden gap-1 border-b border-stone-200 bg-white px-4 py-2 sm:flex">
+      <nav className="hidden gap-1 border-b border-stone-200 bg-white px-4 py-2 sm:flex dark:border-stone-800 dark:bg-stone-900">
         {navItems.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             onClick={() => setTab(id)}
             className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-              tab === id ? 'bg-amber-100 text-amber-800' : 'text-stone-600 hover:bg-stone-100'
+              tab === id
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                : 'text-stone-600 hover:bg-stone-100 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-100'
             }`}
           >
             <Icon className="h-4 w-4" />
@@ -664,53 +655,66 @@ export function App() {
 
       <main className="flex-1 space-y-4 px-4 py-5">
         {walletError && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
             {walletError}
           </div>
         )}
 
         {tab === 'home' && (
           <>
-            <Card className="border-amber-200 bg-linear-to-br from-amber-50 to-white">
+            <Card className="border-amber-200 bg-linear-to-br from-amber-50 to-white dark:border-amber-800/60 dark:from-amber-950/40 dark:to-stone-900">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-amber-800">Minha conta</p>
-                  <p className="truncate text-lg font-bold text-stone-900">
+                  <p className="text-xs font-medium text-amber-800 dark:text-amber-400">Minha conta</p>
+                  <p className="truncate text-lg font-bold text-stone-900 dark:text-stone-100">
                     {balance?.handle ?? 'Sem @handle ainda'}
                   </p>
-                  <p className="mt-0.5 truncate font-mono text-xs text-stone-600">{account.address}</p>
+                  <p className="mt-0.5 truncate font-mono text-xs text-stone-600 dark:text-stone-400">
+                    {account.address}
+                  </p>
                 </div>
                 <Button variant="secondary" onClick={() => void handleCopy(account.address)}>
-                  {copied ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
+                  {copied ? (
+                    <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
                   {copied ? 'Copiado' : 'Copiar'}
                 </Button>
               </div>
             </Card>
 
             <Card>
-              <p className="text-xs font-medium text-stone-500">Disponível</p>
-              <p className="mt-1 text-3xl font-bold tracking-tight text-stone-900">
-                {formatPudim(spendableSats)} <span className="text-base font-semibold text-amber-700">PUDIM</span>
+              <p className="text-xs font-medium text-stone-500 dark:text-stone-400">Disponível</p>
+              <p className="mt-1 text-3xl font-bold tracking-tight text-stone-900 dark:text-stone-100">
+                {formatPudim(spendableSats)}{' '}
+                <span className="text-base font-semibold text-amber-700 dark:text-amber-400">PUDIM</span>
               </p>
 
               {(unconfirmedSats > 0n || immatureSats > 0n || assetProtectedSats > 0n) && (
-                <div className="mt-4 space-y-1.5 border-t border-stone-100 pt-3 text-xs text-stone-600">
+                <div className="mt-4 space-y-1.5 border-t border-stone-100 pt-3 text-xs text-stone-600 dark:border-stone-800 dark:text-stone-400">
                   {unconfirmedSats > 0n && (
                     <div className="flex justify-between">
                       <span>A confirmar</span>
-                      <span className="font-semibold">{formatPudim(unconfirmedSats)} PUDIM</span>
+                      <span className="font-semibold text-stone-900 dark:text-stone-200">
+                        {formatPudim(unconfirmedSats)} PUDIM
+                      </span>
                     </div>
                   )}
                   {immatureSats > 0n && (
                     <div className="flex justify-between">
                       <span>Em liberação (mineração)</span>
-                      <span className="font-semibold">{formatPudim(immatureSats)} PUDIM</span>
+                      <span className="font-semibold text-stone-900 dark:text-stone-200">
+                        {formatPudim(immatureSats)} PUDIM
+                      </span>
                     </div>
                   )}
                   {assetProtectedSats > 0n && (
                     <div className="flex justify-between">
                       <span>Reservado em ativos (@handle/NFT)</span>
-                      <span className="font-semibold">{formatPudim(assetProtectedSats)} PUDIM</span>
+                      <span className="font-semibold text-stone-900 dark:text-stone-200">
+                        {formatPudim(assetProtectedSats)} PUDIM
+                      </span>
                     </div>
                   )}
                 </div>
@@ -733,19 +737,21 @@ export function App() {
                 <h2 className="text-sm font-semibold">Atividade recente</h2>
                 <button
                   onClick={() => setTab('history')}
-                  className="cursor-pointer text-xs font-medium text-amber-700 hover:underline"
+                  className="cursor-pointer text-xs font-medium text-amber-700 hover:underline dark:text-amber-400"
                 >
                   Ver tudo
                 </button>
               </div>
               {history.length === 0 ? (
-                <p className="py-4 text-center text-xs text-stone-500">Nenhuma transação encontrada ainda.</p>
+                <p className="py-4 text-center text-xs text-stone-500 dark:text-stone-400">
+                  Nenhuma transação encontrada ainda.
+                </p>
               ) : (
-                <ul className="divide-y divide-stone-100">
+                <ul className="divide-y divide-stone-100 dark:divide-stone-800">
                   {history.slice(0, 5).map((item) => (
                     <li key={item.txid} className="flex items-center justify-between py-2.5 text-sm">
                       <div>
-                        <p className="font-medium text-stone-900">
+                        <p className="font-medium text-stone-900 dark:text-stone-100">
                           {item.isAssetTx
                             ? 'Ação de ativo (@handle/NFT)'
                             : item.direction === 'in'
@@ -754,14 +760,16 @@ export function App() {
                                 ? 'Enviado'
                                 : 'Movimento próprio'}
                         </p>
-                        <p className="text-[11px] text-stone-500">
+                        <p className="text-[11px] text-stone-500 dark:text-stone-400">
                           {item.confirmations === 0 ? 'A confirmar' : `${item.confirmations} conf.`} ·{' '}
                           {formatTimestamp(item.timestamp)}
                         </p>
                       </div>
                       <span
                         className={`font-mono text-xs font-semibold ${
-                          item.direction === 'in' ? 'text-emerald-700' : 'text-stone-800'
+                          item.direction === 'in'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-stone-800 dark:text-stone-200'
                         }`}
                       >
                         {item.direction === 'in' ? '+' : ''}
@@ -781,23 +789,25 @@ export function App() {
             {!confirmSend ? (
               <div className="space-y-4">
                 <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-stone-700">Para (endereço ou @handle)</span>
+                  <span className="mb-1 block text-xs font-medium text-stone-700 dark:text-stone-300">
+                    Para (endereço ou @handle)
+                  </span>
                   <input
                     type="text"
                     placeholder="pudim1... ou @handle"
                     value={sendTo}
                     onChange={(e) => setSendTo(e.target.value)}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm font-mono outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+                    className={`${INPUT_CLASS} font-mono`}
                   />
                 </label>
 
                 <label className="block">
-                  <div className="mb-1 flex items-center justify-between text-xs font-medium text-stone-700">
+                  <div className="mb-1 flex items-center justify-between text-xs font-medium text-stone-700 dark:text-stone-300">
                     <span>Valor (PUDIM)</span>
                     <button
                       type="button"
                       onClick={() => setSendAll((v) => !v)}
-                      className="cursor-pointer font-semibold text-amber-700 hover:underline"
+                      className="cursor-pointer font-semibold text-amber-700 hover:underline dark:text-amber-400"
                     >
                       {sendAll ? 'Informar valor' : `Usar máximo (${formatPudim(spendableSats)})`}
                     </button>
@@ -809,18 +819,18 @@ export function App() {
                     placeholder={sendAll ? 'Tudo disponível menos a taxa' : '0,00'}
                     value={sendAll ? '' : sendAmount}
                     onChange={(e) => setSendAmount(e.target.value)}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200 disabled:bg-stone-100"
+                    className={INPUT_CLASS}
                   />
                 </label>
 
-                <p className="text-xs text-stone-500">
-                  A taxa automática (~{status?.suggestedFeeRateSatPerVbyte ?? 10} sat/vB) é calculada antes de você confirmar.
-                  UTXOs de @handle e NFTs nunca são gastos por engano.
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  A taxa automática (~{status?.suggestedFeeRateSatPerVbyte ?? 10} sat/vB) é calculada antes de você
+                  confirmar. UTXOs de @handle e NFTs nunca são gastos por engano.
                 </p>
 
-                {sendError && <p className="text-xs font-medium text-red-600">{sendError}</p>}
+                {sendError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{sendError}</p>}
                 {sendTxid && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
                     <p className="font-semibold">Transação enviada!</p>
                     <p className="mt-1 break-all font-mono">{sendTxid}</p>
                   </div>
@@ -832,21 +842,21 @@ export function App() {
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50 p-4 text-sm">
+                <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50 p-4 text-sm dark:border-stone-700 dark:bg-stone-800/70">
                   <div className="flex justify-between gap-2">
-                    <span className="text-stone-500">Destino</span>
+                    <span className="text-stone-500 dark:text-stone-400">Destino</span>
                     <span className="truncate font-mono font-medium">{confirmSend.label}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-stone-500">Valor</span>
+                    <span className="text-stone-500 dark:text-stone-400">Valor</span>
                     <span className="font-semibold">{formatPudim(confirmSend.amountSats)} PUDIM</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-stone-500">Taxa da rede</span>
+                    <span className="text-stone-500 dark:text-stone-400">Taxa da rede</span>
                     <span>{formatPudim(confirmSend.feeSats)} PUDIM</span>
                   </div>
                 </div>
-                {sendError && <p className="text-xs font-medium text-red-600">{sendError}</p>}
+                {sendError && <p className="text-xs font-medium text-red-600 dark:text-red-400">{sendError}</p>}
                 <div className="flex gap-2">
                   <Button variant="secondary" disabled={busy} onClick={() => setConfirmSend(null)}>
                     Cancelar
@@ -864,9 +874,9 @@ export function App() {
           <Card className="flex flex-col items-center text-center">
             <h2 className="text-lg font-semibold">Receber PUDIM</h2>
             {balance?.handle && (
-              <p className="mt-1 text-base font-bold text-amber-700">{balance.handle}</p>
+              <p className="mt-1 text-base font-bold text-amber-700 dark:text-amber-400">{balance.handle}</p>
             )}
-            <div className="my-5 rounded-2xl border border-stone-200 bg-white p-3">
+            <div className="my-5 rounded-2xl border border-stone-200 bg-white p-3 dark:border-stone-700">
               {qrDataUrl ? (
                 <img src={qrDataUrl} alt="QR Code" width={220} height={220} />
               ) : (
@@ -875,7 +885,7 @@ export function App() {
                 </div>
               )}
             </div>
-            <p className="w-full break-all rounded-xl bg-stone-100 px-3 py-2.5 font-mono text-xs text-stone-800">
+            <p className="w-full break-all rounded-xl bg-stone-100 px-3 py-2.5 font-mono text-xs text-stone-800 dark:bg-stone-800 dark:text-stone-200">
               {account.address}
             </p>
             <Button className="mt-4" fullWidth onClick={() => void handleCopy(account.address)}>
@@ -889,13 +899,15 @@ export function App() {
           <Card>
             <h2 className="mb-3 text-lg font-semibold">Histórico</h2>
             {history.length === 0 ? (
-              <p className="py-6 text-center text-sm text-stone-500">Nenhuma transação encontrada ainda.</p>
+              <p className="py-6 text-center text-sm text-stone-500 dark:text-stone-400">
+                Nenhuma transação encontrada ainda.
+              </p>
             ) : (
-              <ul className="divide-y divide-stone-100">
+              <ul className="divide-y divide-stone-100 dark:divide-stone-800">
                 {history.map((item) => (
                   <li key={item.txid} className="space-y-1 py-3">
                     <div className="flex items-center justify-between gap-2 text-sm">
-                      <span className="font-medium text-stone-900">
+                      <span className="font-medium text-stone-900 dark:text-stone-100">
                         {item.isAssetTx
                           ? 'Ação de ativo (@handle/NFT)'
                           : item.direction === 'in'
@@ -906,14 +918,16 @@ export function App() {
                       </span>
                       <span
                         className={`font-mono text-xs font-semibold ${
-                          item.direction === 'in' ? 'text-emerald-700' : 'text-stone-800'
+                          item.direction === 'in'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-stone-800 dark:text-stone-200'
                         }`}
                       >
                         {item.direction === 'in' ? '+' : ''}
                         {formatPudim(item.amountDeltaSats)} PUDIM
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500 dark:text-stone-400">
                       <span className="truncate font-mono">{shortenAddress(item.txid, 12, 10)}</span>
                       <span>
                         {item.confirmations === 0 ? 'A confirmar' : `${item.confirmations} conf.`} ·{' '}
@@ -930,8 +944,23 @@ export function App() {
         {tab === 'settings' && (
           <div className="space-y-4">
             <Card>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold">Aparência</h2>
+                  <p className="text-xs text-stone-500 dark:text-stone-400">
+                    Modo atual: {darkMode ? 'Escuro' : 'Claro'}
+                  </p>
+                </div>
+                <Button variant="secondary" onClick={toggleTheme}>
+                  {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                  {darkMode ? 'Usar claro' : 'Usar escuro'}
+                </Button>
+              </div>
+            </Card>
+
+            <Card>
               <h2 className="text-sm font-semibold">Frase de recuperação</h2>
-              <p className="mt-1 text-xs text-stone-500">
+              <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
                 Confirme sua senha local para exibir suas palavras. Nunca compartilhe com ninguém.
               </p>
               {!revealedWords ? (
@@ -941,7 +970,7 @@ export function App() {
                     placeholder="Sua senha local"
                     value={revealPassword}
                     onChange={(e) => setRevealPassword(e.target.value)}
-                    className="flex-1 rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-500"
+                    className={`${INPUT_CLASS} flex-1 py-2`}
                   />
                   <Button variant="secondary" onClick={() => void handleRevealMnemonic()}>
                     Mostrar
@@ -955,17 +984,17 @@ export function App() {
                   </Button>
                 </div>
               )}
-              {revealError && <p className="mt-2 text-xs font-medium text-red-600">{revealError}</p>}
+              {revealError && <p className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">{revealError}</p>}
             </Card>
 
             <Card>
               <h2 className="text-sm font-semibold">Informações</h2>
-              <div className="mt-2 space-y-1 text-xs text-stone-600">
-                <p>Rede: <strong className="text-stone-900">{network}</strong></p>
+              <div className="mt-2 space-y-1 text-xs text-stone-600 dark:text-stone-400">
+                <p>Rede: <strong className="text-stone-900 dark:text-stone-100">{network}</strong></p>
                 <p>Caminho BIP84: <span className="font-mono">{account.path}</span></p>
                 <p>
                   Sincronização:{' '}
-                  <strong className="text-stone-900">
+                  <strong className="text-stone-900 dark:text-stone-100">
                     {status ? `${status.indexedHeight} / ${status.nodeHeight}` : 'Offline'}
                   </strong>
                 </p>
@@ -976,9 +1005,9 @@ export function App() {
               </Button>
             </Card>
 
-            <Card className="border-red-200">
-              <h2 className="text-sm font-semibold text-red-700">Remover carteira deste aparelho</h2>
-              <p className="mt-1 text-xs text-stone-600">
+            <Card className="border-red-200 dark:border-red-900/70">
+              <h2 className="text-sm font-semibold text-red-700 dark:text-red-400">Remover carteira deste aparelho</h2>
+              <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
                 Apaga apenas o cofre criptografado local. Você poderá restaurar usando sua frase de recuperação.
               </p>
               {!deleteConfirm ? (
@@ -1001,13 +1030,13 @@ export function App() {
         )}
       </main>
 
-      <nav className="safe-pb fixed right-0 bottom-0 left-0 z-10 grid grid-cols-5 border-t border-stone-200 bg-white/95 px-2 pt-2 backdrop-blur sm:hidden">
+      <nav className="safe-pb fixed right-0 bottom-0 left-0 z-10 grid grid-cols-5 border-t border-stone-200 bg-white/95 px-2 pt-2 backdrop-blur sm:hidden dark:border-stone-800 dark:bg-stone-900/95">
         {navItems.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
             onClick={() => setTab(id)}
             className={`flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] font-medium ${
-              tab === id ? 'text-amber-700' : 'text-stone-500'
+              tab === id ? 'text-amber-700 dark:text-amber-400' : 'text-stone-500 dark:text-stone-400'
             }`}
           >
             <Icon className="h-5 w-5" />
