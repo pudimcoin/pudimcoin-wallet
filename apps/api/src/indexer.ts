@@ -671,6 +671,27 @@ export class ChainIndexer {
     return row?.script_pubkey_hex ?? null;
   }
 
+  getUtxoAddress(txid: string, vout: number): string | null {
+    const row = this.db
+      .prepare('SELECT address FROM utxos WHERE txid = ? AND vout = ?')
+      .get(txid, vout) as { address: string } | undefined;
+    return row?.address ?? null;
+  }
+
+  getUtxoValueSats(txid: string, vout: number): string | null {
+    const row = this.db
+      .prepare('SELECT value_sats FROM utxos WHERE txid = ? AND vout = ?')
+      .get(txid, vout) as { value_sats: string } | undefined;
+    return row?.value_sats ?? null;
+  }
+
+  getTxBlockHash(txid: string): string | null {
+    const row = this.db
+      .prepare('SELECT b.hash FROM tx_history h JOIN blocks b ON b.height = h.height WHERE h.txid = ? LIMIT 1')
+      .get(txid) as { hash: string } | undefined;
+    return row?.hash ?? null;
+  }
+
   getAddressHandleOffers(address: string): { incomingOffers: HandleOffer[]; outgoingOffer: HandleOffer | null } {
     const toOffer = (r: HandleOfferRow): HandleOffer => ({
       handle: `@${r.handle}`,

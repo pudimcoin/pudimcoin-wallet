@@ -39,6 +39,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { Button } from './components/Button';
 import { Card } from './components/Card';
 import { HandleTab } from './components/HandleTab';
+import { HistoryTab } from './components/HistoryTab';
 import { MarketplaceTab } from './components/MarketplaceTab';
 import { MnemonicGrid } from './components/MnemonicGrid';
 import { NftsTab } from './components/NftsTab';
@@ -121,6 +122,7 @@ export function App() {
   const [revealError, setRevealError] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [pendingTrade, setPendingTrade] = useState<{ counterparty: string; theirNftId: string } | null>(null);
 
   const lastActivityRef = useRef<number>(Date.now());
   const walletInFlightRef = useRef(false);
@@ -1053,6 +1055,8 @@ export function App() {
             nfts={nfts}
             collections={collections}
             feeRateSatPerVbyte={status?.suggestedFeeRateSatPerVbyte ?? 10}
+            initialTrade={pendingTrade}
+            onConsumeInitialTrade={() => setPendingTrade(null)}
             onRefresh={refreshWallet}
           />
         )}
@@ -1090,54 +1094,14 @@ export function App() {
               setSendTxid(null);
               setTab('send');
             }}
+            onProposeTrade={(counterparty, theirNftId) => {
+              setPendingTrade({ counterparty, theirNftId });
+              setTab('nfts');
+            }}
           />
         )}
 
-        {tab === 'history' && (
-          <Card>
-            <h2 className="mb-3 text-lg font-semibold">Histórico</h2>
-            {history.length === 0 ? (
-              <p className="py-6 text-center text-sm text-stone-500 dark:text-stone-400">
-                Nenhuma transação encontrada ainda.
-              </p>
-            ) : (
-              <ul className="divide-y divide-stone-100 dark:divide-stone-800">
-                {history.map((item) => (
-                  <li key={item.txid} className="space-y-1 py-3">
-                    <div className="flex items-center justify-between gap-2 text-sm">
-                      <span className="font-medium text-stone-900 dark:text-stone-100">
-                        {item.isAssetTx
-                          ? 'Ação de ativo (@handle/NFT)'
-                          : item.direction === 'in'
-                            ? 'Recebido'
-                            : item.direction === 'out'
-                              ? 'Enviado'
-                              : 'Movimento próprio'}
-                      </span>
-                      <span
-                        className={`font-mono text-xs font-semibold ${
-                          item.direction === 'in'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-stone-800 dark:text-stone-200'
-                        }`}
-                      >
-                        {item.direction === 'in' ? '+' : ''}
-                        {formatPudim(item.amountDeltaSats)} PUDIM
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500 dark:text-stone-400">
-                      <span className="truncate font-mono">{shortenAddress(item.txid, 12, 10)}</span>
-                      <span>
-                        {item.confirmations === 0 ? 'A confirmar' : `${item.confirmations} conf.`} ·{' '}
-                        {formatTimestamp(item.timestamp)}
-                      </span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
-        )}
+        {tab === 'history' && <HistoryTab items={history} />}
 
         {tab === 'settings' && (
           <div className="space-y-4">

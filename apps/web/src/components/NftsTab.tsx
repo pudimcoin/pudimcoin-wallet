@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Flame, Layers, Link2, Plus, Send, Store, X } from 'lucide-react';
+import { ArrowLeftRight, ExternalLink, Flame, Layers, Link2, Plus, Send, Store, X } from 'lucide-react';
 import {
   ASSET_FEES,
   type CollectionItem,
@@ -23,6 +23,7 @@ import {
 import { Button } from './Button';
 import { Card } from './Card';
 import { NftPreview, normalizeSafeMediaUrl } from './NftPreview';
+import { TradesPanel } from './TradesPanel';
 
 const INPUT_CLASS =
   'w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:border-amber-500 dark:focus:ring-amber-900/60';
@@ -52,12 +53,28 @@ interface NftsTabProps {
   nfts: NftItem[];
   collections: CollectionItem[];
   feeRateSatPerVbyte: number;
+  initialTrade?: { counterparty: string; theirNftId: string } | null;
+  onConsumeInitialTrade?: () => void;
   onRefresh: () => Promise<void>;
 }
 
-export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte, onRefresh }: NftsTabProps) {
+export function NftsTab({
+  account,
+  utxos,
+  nfts,
+  collections,
+  feeRateSatPerVbyte,
+  initialTrade,
+  onConsumeInitialTrade,
+  onRefresh,
+}: NftsTabProps) {
   const [selected, setSelected] = useState<NftItem | null>(null);
-  const [mode, setMode] = useState<'gallery' | 'mint' | 'collection'>('gallery');
+  const [mode, setMode] = useState<'gallery' | 'mint' | 'collection' | 'trades'>(() =>
+    initialTrade ? 'trades' : 'gallery',
+  );
+  const [tradeTarget, setTradeTarget] = useState<{ counterparty: string; theirNftId: string } | null>(
+    initialTrade ?? null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -84,6 +101,15 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (initialTrade) {
+      setTradeTarget(initialTrade);
+      setMode('trades');
+      setSelected(null);
+      onConsumeInitialTrade?.();
+    }
+  }, [initialTrade, onConsumeInitialTrade]);
 
   const [transferTo, setTransferTo] = useState('');
   const [newUri, setNewUri] = useState('');
@@ -243,7 +269,23 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
           <Layers className="h-4 w-4" />
           Coleções ({collections.length})
         </Button>
+        <Button variant={mode === 'trades' ? 'primary' : 'secondary'} onClick={() => setMode('trades')}>
+          <ArrowLeftRight className="h-4 w-4" />
+          Trocas
+        </Button>
       </div>
+
+      {mode === 'trades' && (
+        <TradesPanel
+          account={account}
+          utxos={utxos}
+          myNfts={nfts}
+          feeRateSatPerVbyte={feeRateSatPerVbyte}
+          initialCounterparty={tradeTarget?.counterparty}
+          initialTheirNftId={tradeTarget?.theirNftId}
+          onRefresh={onRefresh}
+        />
+      )}
 
       {error && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">

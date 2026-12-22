@@ -8,10 +8,12 @@ import {
   MediaHashJobResponseSchema,
   MediaUploadResponseSchema,
   MyNftsResponseSchema,
+  NftItemSchema,
   ProfileResponseSchema,
   ResolveHandleResponseSchema,
   SearchUsersResponseSchema,
   StatusResponseSchema,
+  TxDetailsResponseSchema,
   UtxosResponseSchema,
   type BalanceResponse,
   type BroadcastResponse,
@@ -22,10 +24,12 @@ import {
   type MediaHashJobResponse,
   type MediaUploadResponse,
   type MyNftsResponse,
+  type NftItem,
   type ProfileResponse,
   type ResolveHandleResponse,
   type SearchUsersResponse,
   type StatusResponse,
+  type TxDetailsResponse,
   type UtxosResponse,
 } from '@pudimcoin/shared';
 
@@ -86,6 +90,12 @@ export const walletApi = {
   },
   getMyNfts(address: string): Promise<MyNftsResponse> {
     return requestJson(`/address/${encodeURIComponent(address)}/nfts`, MyNftsResponseSchema);
+  },
+  getNft(nftId: string): Promise<NftItem> {
+    return requestJson(`/nft/${encodeURIComponent(nftId.trim().toLowerCase())}`, NftItemSchema);
+  },
+  getTxDetails(txid: string): Promise<TxDetailsResponse> {
+    return requestJson(`/tx/${encodeURIComponent(txid.trim().toLowerCase())}/details`, TxDetailsResponseSchema);
   },
   getMarketplace(): Promise<MarketListingsResponse> {
     return requestJson('/marketplace', MarketListingsResponseSchema);

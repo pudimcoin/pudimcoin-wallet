@@ -7,6 +7,7 @@ import {
   BroadcastRequestSchema,
   BroadcastResponseSchema,
   CheckHandleResponseSchema,
+  decodeAssetDetailsFromOpReturnHex,
   HandleParamSchema,
   HandleStateResponseSchema,
   HistoryResponseSchema,
@@ -15,10 +16,12 @@ import {
   MediaHashRequestSchema,
   MediaUploadResponseSchema,
   MyNftsResponseSchema,
+  NftItemSchema,
   ProfileResponseSchema,
   ResolveHandleResponseSchema,
   SearchUsersResponseSchema,
   StatusResponseSchema,
+  TxDetailsResponseSchema,
   UtxosResponseSchema,
 } from '@pudimcoin/shared';
 import type { AppEnv } from './env.js';
@@ -256,6 +259,136 @@ export function registerRoutes(
       }));
 
     return MyNftsResponseSchema.parse({ address, nfts, collections });
+  });
+
+  app.get('/api/nft/:nftId', async (req, reply) => {
+    const nftId = ((req.params as { nftId?: string }).nftId ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(nftId)) {
+      return reply.status(400).send({ error: 'Invalid nftId', code: 'BAD_NFT_ID' });
+    }
+    const allNfts = await rpc.listNfts(1000, 0);
+    const n = allNfts.find((item) => item.nft_id.toLowerCase() === nftId);
+    if (!n || !n.active) {
+      return reply.status(404).send({ error: 'NFT not found', code: 'NOT_FOUND' });
+    }
+    return NftItemSchema.parse({
+      nftId: n.nft_id,
+      collectionId: n.collection_id ?? '',
+      name: n.name,
+      description: n.description,
+      uri: n.uri,
+      contentHash: n.content_hash ?? '',
+      ownerAddress: n.owner_address,
+      ownerHandle: n.owner_handle || null,
+      creatorAddress: n.creator_address,
+      creatorHandle: n.creator_handle || null,
+      listed: Boolean(n.listed),
+      txid: n.txid,
+      vout: n.vout,
+      scriptPubKeyHex: indexer.getUtxoScriptHex(n.txid, n.vout),
+      mintedHeight: n.minted_height,
+      updatedHeight: n.updated_height,
+    });
+  });
+
+  app.get('/api/tx/:txid/details', async (req, reply) => {
+    const txid = ((req.params as { txid?: string }).txid ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(txid)) {
+      return reply.status(400).send({ error: 'Invalid txid', code: 'BAD_TXID' });
+    }
+    let tx: Awaited<ReturnType<typeof rpc.getRawTransaction>>;
+    try {
+      const blockHash = indexer.getTxBlockHash(txid) ?? undefined;
+      tx = await rpc.getRawTransaction(txid, blockHash);
+    } catch {
+      return reply.status(404).send({ error: 'Transaction not found', code: 'NOT_FOUND' });
+    }
+
+    let decoded = null;
+    for (const vout of tx.vout) {
+      const d = decodeAssetDetailsFromOpReturnHex(vout.scriptPubKey.hex);
+      if (d) {
+        decoded = d;
+        break;
+      }
+    }
+
+    const fromSet = new Set<string>();
+    const toSet = new Set<string>();
+    let inputSats = 0n;
+    let outputSats = 0n;
+    let hasAllInputs = true;
+
+    for (const vin of tx.vin) {
+      if (vin.coinbase) {
+        hasAllInputs = false;
+        continue;
+      }
+      if (!vin.txid || vin.vout === undefined) {
+        hasAllInputs = false;
+        continue;
+      }
+      const prevAddr = indexer.getUtxoAddress(vin.txid, vin.vout);
+      const prevVal = indexer.getUtxoValueSats(vin.txid, vin.vout);
+      if (prevAddr) fromSet.add(prevAddr);
+      if (prevVal !== null) inputSats += BigInt(prevVal);
+      else hasAllInputs = false;
+    }
+
+    for (const vout of tx.vout) {
+      outputSats += BigInt(Math.round(vout.value * 100_000_000));
+      const addr = vout.scriptPubKey.address ?? (vout.scriptPubKey.addresses?.length === 1 ? vout.scriptPubKey.addresses[0] : null);
+      if (addr) toSet.add(addr);
+    }
+
+    const feeSats = hasAllInputs && inputSats >= outputSats ? (inputSats - outputSats).toString() : null;
+    const isCoinbase = tx.vin.length > 0 && Boolean(tx.vin[0]?.coinbase);
+
+    const nfts: Array<{ nftId: string; name: string; uri: string; toAddress: string | null }> = [];
+    const wantedIds = decoded?.nftIds ?? (decoded?.nftId ? [decoded.nftId] : []);
+    if (wantedIds.length > 0) {
+      const allNfts = await rpc.listNfts(1000, 0).catch(() => []);
+      const byId = new Map(allNfts.map((n) => [n.nft_id.toLowerCase(), n]));
+      wantedIds.forEach((id, idx) => {
+        const meta = byId.get(id.toLowerCase());
+        const out = tx.vout[1 + idx];
+        const toAddress = out?.scriptPubKey.address ?? (out?.scriptPubKey.addresses?.length === 1 ? out.scriptPubKey.addresses[0] : null) ?? null;
+        nfts.push({
+          nftId: id,
+          name: meta?.name ?? id.slice(0, 12),
+          uri: meta?.uri ?? '',
+          toAddress,
+        });
+      });
+    } else if (decoded?.opcode === 0x11 && decoded.name) {
+      const out = tx.vout[1];
+      const toAddress = out?.scriptPubKey.address ?? (out?.scriptPubKey.addresses?.length === 1 ? out.scriptPubKey.addresses[0] : null) ?? null;
+      nfts.push({
+        nftId: txid,
+        name: decoded.name,
+        uri: decoded.uri ?? '',
+        toAddress,
+      });
+    }
+
+    return TxDetailsResponseSchema.parse({
+      txid,
+      confirmations: tx.confirmations ?? 0,
+      timestamp: tx.time ?? null,
+      isAssetTx: decoded !== null,
+      opcode: decoded?.opcode ?? null,
+      label: decoded?.label ?? (isCoinbase ? 'Recompensa de mineração' : 'Transferência de PUDIM'),
+      handle: decoded?.handle ?? null,
+      bio: decoded?.bio ?? null,
+      collectionName: decoded?.opcode === 0x10 ? (decoded.name ?? null) : null,
+      priceSats: decoded?.priceSats ?? null,
+      restricted: Boolean(decoded?.restricted),
+      uri: decoded?.uri ?? null,
+      nfts,
+      feeSats,
+      fromAddresses: Array.from(fromSet),
+      toAddresses: Array.from(toSet),
+    });
   });
 
   app.get('/api/marketplace', async () => {

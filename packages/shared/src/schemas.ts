@@ -235,6 +235,32 @@ export const MediaHashJobResponseSchema = z.object({
   errorCode: z.string().nullable(),
 });
 
+export const TxDetailNftSchema = z.object({
+  nftId: HexHashSchema,
+  name: z.string(),
+  uri: z.string(),
+  toAddress: z.string().nullable(),
+});
+
+export const TxDetailsResponseSchema = z.object({
+  txid: HexHashSchema,
+  confirmations: z.number().int().nonnegative(),
+  timestamp: z.number().int().nonnegative().nullable(),
+  isAssetTx: z.boolean(),
+  opcode: z.number().int().nonnegative().nullable(),
+  label: z.string(),
+  handle: z.string().nullable(),
+  bio: z.string().nullable(),
+  collectionName: z.string().nullable(),
+  priceSats: z.string().regex(/^\d+$/).nullable(),
+  restricted: z.boolean(),
+  uri: z.string().nullable(),
+  nfts: z.array(TxDetailNftSchema),
+  feeSats: z.string().regex(/^\d+$/).nullable(),
+  fromAddresses: z.array(z.string()),
+  toAddresses: z.array(z.string()),
+});
+
 export const ApiErrorSchema = z.object({
   error: z.string(),
   code: z.string().optional(),
@@ -264,3 +290,5 @@ export type MediaUploadResponse = z.infer<typeof MediaUploadResponseSchema>;
 export type MediaHashRequest = z.infer<typeof MediaHashRequestSchema>;
 export type MediaHashJobStatus = z.infer<typeof MediaHashJobStatusSchema>;
 export type MediaHashJobResponse = z.infer<typeof MediaHashJobResponseSchema>;
+export type TxDetailNft = z.infer<typeof TxDetailNftSchema>;
+export type TxDetailsResponse = z.infer<typeof TxDetailsResponseSchema>;

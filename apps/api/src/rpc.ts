@@ -179,8 +179,12 @@ export class PudimRpcClient {
     return this.call<string[]>('getrawmempool');
   }
 
-  getRawTransaction(txid: string): Promise<RpcBlockTx & { confirmations?: number; time?: number }> {
-    return this.call('getrawtransaction', [txid, true]);
+  getRawTransaction(
+    txid: string,
+    blockHash?: string,
+  ): Promise<RpcBlockTx & { confirmations?: number; time?: number }> {
+    const params: unknown[] = blockHash ? [txid, true, blockHash] : [txid, true];
+    return this.call('getrawtransaction', params);
   }
 
   sendRawTransaction(rawTxHex: string): Promise<string> {

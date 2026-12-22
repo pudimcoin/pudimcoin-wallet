@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowUpRight, Check, Copy, Search, User } from 'lucide-react';
-import { PROFILE_BIO_MAX_LEN, type ProfileResponse, type UserSearchItem, type Utxo } from '@pudimcoin/shared';
+import { ArrowLeftRight, ArrowUpRight, Check, Copy, Search, User, X } from 'lucide-react';
+import {
+  PROFILE_BIO_MAX_LEN,
+  type NftItem,
+  type ProfileResponse,
+  type UserSearchItem,
+  type Utxo,
+} from '@pudimcoin/shared';
 import { walletApi } from '../api/client';
 import { shortenAddress } from '../lib/format';
 import { buildProfileSetBioTx, type DerivedAccount } from '../lib/wallet';
 import { Button } from './Button';
 import { Card } from './Card';
+import { NftPreview } from './NftPreview';
 
 const INPUT_CLASS =
   'w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-100 dark:placeholder:text-stone-500 dark:focus:border-amber-500 dark:focus:ring-amber-900/60';
@@ -16,9 +23,17 @@ interface ProfileTabProps {
   feeRateSatPerVbyte: number;
   onRefresh: () => Promise<void>;
   onSendTo: (target: string) => void;
+  onProposeTrade?: (counterparty: string, theirNftId: string) => void;
 }
 
-export function ProfileTab({ account, utxos, feeRateSatPerVbyte, onRefresh, onSendTo }: ProfileTabProps) {
+export function ProfileTab({
+  account,
+  utxos,
+  feeRateSatPerVbyte,
+  onRefresh,
+  onSendTo,
+  onProposeTrade,
+}: ProfileTabProps) {
   const [myProfile, setMyProfile] = useState<ProfileResponse | null>(null);
   const [bioDraft, setBioDraft] = useState('');
   const [bioBusy, setBioBusy] = useState(false);
@@ -28,6 +43,9 @@ export function ProfileTab({ account, utxos, feeRateSatPerVbyte, onRefresh, onSe
   const [searchQuery, setSearchQuery] = useState('');
   const [results, setResults] = useState<UserSearchItem[]>([]);
   const [selectedUser, setSelectedUser] = useState<ProfileResponse | null>(null);
+  const [selectedUserNfts, setSelectedUserNfts] = useState<NftItem[]>([]);
+  const [selectedNft, setSelectedNft] = useState<NftItem | null>(null);
+  const [loadingUserNfts, setLoadingUserNfts] = useState(false);
   const [searchBusy, setSearchBusy] = useState(false);
   const [copiedAddr, setCopiedAddr] = useState(false);
 
@@ -87,11 +105,18 @@ export function ProfileTab({ account, utxos, feeRateSatPerVbyte, onRefresh, onSe
   }, []);
 
   async function openProfile(query: string) {
+    setSelectedNft(null);
+    setSelectedUserNfts([]);
+    setLoadingUserNfts(true);
     try {
       const p = await walletApi.getProfile(query);
       setSelectedUser(p);
+      const nftRes = await walletApi.getMyNfts(p.address).catch(() => ({ nfts: [] }));
+      setSelectedUserNfts(nftRes.nfts);
     } catch {
       setSelectedUser(null);
+    } finally {
+      setLoadingUserNfts(false);
     }
   }
 
@@ -164,7 +189,7 @@ export function ProfileTab({ account, utxos, feeRateSatPerVbyte, onRefresh, onSe
         </form>
 
         {selectedUser ? (
-          <div className="mt-4 space-y-3 rounded-xl border border-amber-200 bg-amber-50/60 p-4 dark:border-amber-800/60 dark:bg-amber-950/30">
+          <div className="mt-4 space-y-4 rounded-xl border border-amber-200 bg-amber-50/60 p-4 dark:border-amber-800/60 dark:bg-amber-950/30">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-lg font-bold text-stone-900 dark:text-stone-100">
@@ -174,7 +199,7 @@ export function ProfileTab({ account, utxos, feeRateSatPerVbyte, onRefresh, onSe
                   {selectedUser.address}
                 </p>
               </div>
-              <Button variant="ghost" onClick={() => setSelectedUser(null)}>
+              <Button variant="ghost" onClick={() => { setSelectedUser(null); setSelectedNft(null); }}>
                 Voltar
               </Button>
             </div>
@@ -190,6 +215,68 @@ export function ProfileTab({ account, utxos, feeRateSatPerVbyte, onRefresh, onSe
                 <ArrowUpRight className="h-4 w-4" />
                 Enviar PUDIM
               </Button>
+            </div>
+
+            <div className="border-t border-amber-200/70 pt-3 dark:border-amber-800/50">
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-600 dark:text-stone-400">
+                NFTs de {selectedUser.handle ?? shortenAddress(selectedUser.address, 6, 4)}
+              </h3>
+              {loadingUserNfts ? (
+                <p className="py-3 text-center text-xs text-stone-500 dark:text-stone-400">Carregando NFTs...</p>
+              ) : selectedNft ? (
+                <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-3 dark:border-stone-800 dark:bg-stone-900">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="truncate text-sm font-bold">{selectedNft.name}</p>
+                    <Button variant="ghost" onClick={() => setSelectedNft(null)}>
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <NftPreview uri={selectedNft.uri} alt={selectedNft.name} />
+                    <div className="space-y-2 text-xs">
+                      <p className="text-stone-700 dark:text-stone-300">
+                        {selectedNft.description || 'Sem descrição.'}
+                      </p>
+                      <p className="text-stone-500 dark:text-stone-400">
+                        {selectedNft.listed ? 'À venda no Marketplace' : 'Disponível para troca'}
+                      </p>
+                      {!selectedNft.listed &&
+                        selectedUser.address !== account.address &&
+                        onProposeTrade && (
+                          <Button
+                            fullWidth
+                            onClick={() =>
+                              onProposeTrade(selectedUser.handle ?? selectedUser.address, selectedNft.nftId)
+                            }
+                          >
+                            <ArrowLeftRight className="h-4 w-4" />
+                            Propor troca
+                          </Button>
+                        )}
+                    </div>
+                  </div>
+                </div>
+              ) : selectedUserNfts.length === 0 ? (
+                <p className="py-2 text-xs text-stone-500 dark:text-stone-400">Nenhum NFT encontrado neste perfil.</p>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  {selectedUserNfts.map((nft) => (
+                    <button
+                      key={nft.nftId}
+                      onClick={() => setSelectedNft(nft)}
+                      className="cursor-pointer rounded-xl border border-stone-200 bg-white p-2 text-left transition hover:border-amber-400 dark:border-stone-800 dark:bg-stone-900 dark:hover:border-amber-600"
+                    >
+                      <NftPreview uri={nft.uri} alt={nft.name} />
+                      <p className="mt-1.5 truncate text-xs font-semibold">{nft.name}</p>
+                      {nft.listed && (
+                        <p className="truncate text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                          No Marketplace
+                        </p>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ) : (

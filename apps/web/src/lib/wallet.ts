@@ -1,4 +1,4 @@
-import { hex } from '@scure/base';
+import { base64, hex } from '@scure/base';
 import { HDKey } from '@scure/bip32';
 import { generateMnemonic, mnemonicToSeedSync, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english';
@@ -7,6 +7,7 @@ import {
   ASSET_FEES,
   ASSET_OPCODES,
   ASSET_UTXO_VALUE,
+  buildAssetTradeOpReturnScript,
   buildCollectionCreateOpReturnScript,
   buildHandleOpReturnScript,
   buildMarketBuyOpReturnScript,
@@ -22,7 +23,10 @@ import {
   MARKET_BUY_TICKET_REDEEM_SCRIPT,
   MARKET_BUY_TICKET_SCRIPT_PUBKEY_HEX,
   MARKET_BUY_TICKET_SCRIPT_SIG,
+  parseAssetTradeOpReturnHex,
   PUDIM_NETWORKS,
+  TRADE_MAX_NFTS,
+  type NftItem,
   type PudimNetworkId,
   type Utxo,
 } from '@pudimcoin/shared';
@@ -710,4 +714,305 @@ export function buildMarketBuyTx(params: {
     changeSats,
     inputCount: 1 + selected.length,
   };
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function buildAssetTradeOfferPsbt(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  myNfts: NftItem[];
+  theirNfts: NftItem[];
+  counterpartyAddress: string;
+  myPudimSats: bigint;
+  feeRateSatPerVbyte: number;
+}): { offerCode: string; feeSats: bigint } {
+  const { account, myNfts, theirNfts, counterpartyAddress, myPudimSats, feeRateSatPerVbyte } = params;
+  if (myNfts.length === 0 && theirNfts.length === 0) {
+    throw new Error('Selecione pelo menos um NFT para a troca.');
+  }
+  if (myNfts.length + theirNfts.length > TRADE_MAX_NFTS) {
+    throw new Error(`Máximo de ${TRADE_MAX_NFTS} NFTs por troca.`);
+  }
+  if (myPudimSats < 0n) throw new Error('Valor em PUDIM inválido.');
+  if (!isValidPudimAddress(counterpartyAddress, account.network)) {
+    throw new Error('Endereço da contraparte inválido.');
+  }
+
+  for (const n of myNfts) {
+    if (n.listed || n.ownerAddress !== account.address) {
+      throw new Error(`O NFT "${n.name}" não está disponível na sua carteira.`);
+    }
+  }
+  for (const n of theirNfts) {
+    if (n.listed || n.ownerAddress !== counterpartyAddress) {
+      throw new Error(`O NFT "${n.name}" não está disponível com a contraparte.`);
+    }
+  }
+
+  const allNfts = [...myNfts, ...theirNfts];
+  const opReturnScript = buildAssetTradeOpReturnScript(allNfts.map((n) => n.nftId));
+  const network = PUDIM_NETWORKS[account.network];
+  const myScript = btc.p2wpkh(account.publicKey, network).script;
+  const cpScript = addressToOutputScript(counterpartyAddress, account.network);
+  const feeRate = BigInt(Math.max(1, Math.ceil(feeRateSatPerVbyte)));
+
+  const nftOutTotal = BigInt(allNfts.length) * ASSET_UTXO_VALUE;
+  const requiredOutTotal = nftOutTotal + myPudimSats;
+  const myNftInTotal = BigInt(myNfts.length) * ASSET_UTXO_VALUE;
+  const theirNftInTotal = BigInt(theirNfts.length) * ASSET_UTXO_VALUE;
+
+  const excluded = new Set(allNfts.map((n) => `${n.txid}:${n.vout}`));
+  const spendable = selectSpendableUtxos(params.utxos).filter((u) => !excluded.has(`${u.txid}:${u.vout}`));
+
+  const fundingInputs: Utxo[] = [];
+  let totalIn = myNftInTotal + theirNftInTotal;
+  let feeSats = 0n;
+  let changeSats = 0n;
+  const baseOutputs = 1 + allNfts.length + (myPudimSats > 0n ? 1 : 0);
+  const extraVbytes = BigInt(opReturnScript.length + 30);
+
+  const tryFit = (): boolean => {
+    const inputCount = allNfts.length + fundingInputs.length;
+    const feeWithChange = (estimateVbytes(inputCount, baseOutputs + 1) + extraVbytes) * feeRate;
+    const feeNoChange = (estimateVbytes(inputCount, baseOutputs) + extraVbytes) * feeRate;
+    if (totalIn >= requiredOutTotal + feeWithChange) {
+      feeSats = feeWithChange;
+      changeSats = totalIn - requiredOutTotal - feeWithChange;
+      if (changeSats < DUST_THRESHOLD_SATS) {
+        feeSats = totalIn - requiredOutTotal;
+        changeSats = 0n;
+      }
+      return true;
+    }
+    if (totalIn >= requiredOutTotal + feeNoChange) {
+      feeSats = totalIn - requiredOutTotal;
+      changeSats = 0n;
+      return true;
+    }
+    return false;
+  };
+
+  if (!tryFit()) {
+    for (const u of spendable) {
+      fundingInputs.push(u);
+      totalIn += BigInt(u.valueSats);
+      if (tryFit()) break;
+    }
+  }
+  if (feeSats === 0n) {
+    throw new Error('Saldo disponível insuficiente para criar a proposta de troca (incluindo taxa).');
+  }
+
+  const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true });
+
+  for (const n of myNfts) {
+    tx.addInput({
+      txid: hex.decode(n.txid),
+      index: n.vout,
+      witnessUtxo: {
+        script: n.scriptPubKeyHex ? hex.decode(n.scriptPubKeyHex) : myScript,
+        amount: ASSET_UTXO_VALUE,
+      },
+    });
+  }
+  for (const u of fundingInputs) {
+    tx.addInput({
+      txid: hex.decode(u.txid),
+      index: u.vout,
+      witnessUtxo: {
+        script: u.scriptPubKeyHex ? hex.decode(u.scriptPubKeyHex) : myScript,
+        amount: BigInt(u.valueSats),
+      },
+    });
+  }
+  for (const n of theirNfts) {
+    tx.addInput({
+      txid: hex.decode(n.txid),
+      index: n.vout,
+      witnessUtxo: {
+        script: n.scriptPubKeyHex ? hex.decode(n.scriptPubKeyHex) : cpScript,
+        amount: ASSET_UTXO_VALUE,
+      },
+    });
+  }
+
+  tx.addOutput({ script: opReturnScript, amount: 0n });
+  for (let i = 0; i < myNfts.length; i += 1) {
+    tx.addOutputAddress(counterpartyAddress.trim(), ASSET_UTXO_VALUE, network);
+  }
+  for (let i = 0; i < theirNfts.length; i += 1) {
+    tx.addOutputAddress(account.address, ASSET_UTXO_VALUE, network);
+  }
+  if (myPudimSats > 0n) {
+    tx.addOutputAddress(counterpartyAddress.trim(), myPudimSats, network);
+  }
+  if (changeSats >= DUST_THRESHOLD_SATS) {
+    tx.addOutputAddress(account.address, changeSats, network);
+  }
+
+  const myInputCount = myNfts.length + fundingInputs.length;
+  for (let i = 0; i < myInputCount; i += 1) {
+    tx.signIdx(account.privateKey, i);
+  }
+
+  return {
+    offerCode: base64.encode(tx.toPSBT()),
+    feeSats,
+  };
+}
+
+export interface InspectedTradePsbt {
+  allNftIds: string[];
+  myInputIndices: number[];
+  sendingNftIds: string[];
+  receivingNftIds: string[];
+  pudimReceivedSats: bigint;
+  unsafeReason: string | null;
+}
+
+export function inspectAssetTradePsbt(params: {
+  offerCode: string;
+  account: DerivedAccount;
+  knownNfts: Map<string, NftItem>;
+}): InspectedTradePsbt {
+  const { offerCode, account, knownNfts } = params;
+  let psbtBytes: Uint8Array;
+  try {
+    psbtBytes = base64.decode(offerCode.trim().replace(/\s+/g, ''));
+  } catch {
+    throw new Error('Código de troca inválido (Base64 malformado).');
+  }
+
+  let tx: btc.Transaction;
+  try {
+    tx = btc.Transaction.fromPSBT(psbtBytes, {
+      allowUnknownOutputs: true,
+      allowUnknownInputs: true,
+      allowLegacyWitnessUtxo: true,
+    });
+  } catch {
+    throw new Error('PSBT inválido ou incompatível.');
+  }
+
+  if (tx.outputsLength < 2) {
+    throw new Error('PSBT não é uma troca válida de NFTs.');
+  }
+  const opOut = tx.getOutput(0);
+  if (!opOut.script) {
+    throw new Error('Saída OP_RETURN de troca ausente.');
+  }
+  const allNftIds = parseAssetTradeOpReturnHex(hex.encode(opOut.script));
+  if (!allNftIds) {
+    throw new Error('Este PSBT não é uma proposta válida de troca Pudimcoin.');
+  }
+  if (tx.outputsLength < 1 + allNftIds.length) {
+    throw new Error('Saídas de NFT incompletas na proposta de troca.');
+  }
+
+  const network = PUDIM_NETWORKS[account.network];
+  const myScript = btc.p2wpkh(account.publicKey, network).script;
+
+  const nftByOutpoint = new Map<string, NftItem>();
+  for (const id of allNftIds) {
+    const rec = knownNfts.get(id.toLowerCase());
+    if (rec) nftByOutpoint.set(`${rec.txid}:${rec.vout}`, rec);
+  }
+
+  const myInputIndices: number[] = [];
+  const sendingNftIds: string[] = [];
+  let unsafeReason: string | null = null;
+
+  for (let i = 0; i < tx.inputsLength; i += 1) {
+    const inp = tx.getInput(i);
+    const wScript = inp.witnessUtxo?.script;
+    if (!wScript || !bytesEqual(wScript, myScript)) continue;
+
+    myInputIndices.push(i);
+    const txid = inp.txid ? hex.encode(inp.txid) : '';
+    const vout = inp.index ?? -1;
+    const match = nftByOutpoint.get(`${txid}:${vout}`);
+    if (!match || match.listed || match.ownerAddress !== account.address) {
+      unsafeReason = 'A proposta tenta gastar um saldo ou ativo não permitido da sua carteira.';
+    } else {
+      sendingNftIds.push(match.nftId);
+    }
+  }
+
+  const receivingNftIds: string[] = [];
+  for (let i = 0; i < allNftIds.length; i += 1) {
+    const out = tx.getOutput(1 + i);
+    if (out.amount !== ASSET_UTXO_VALUE) {
+      unsafeReason = 'Valor inválido em uma das saídas de NFT da troca.';
+      break;
+    }
+    if (out.script && bytesEqual(out.script, myScript)) {
+      receivingNftIds.push(allNftIds[i]!);
+    }
+  }
+
+  let pudimReceivedSats = 0n;
+  for (let i = 1 + allNftIds.length; i < tx.outputsLength; i += 1) {
+    const out = tx.getOutput(i);
+    if (out.script && bytesEqual(out.script, myScript) && out.amount) {
+      pudimReceivedSats += out.amount;
+    }
+  }
+
+  return {
+    allNftIds,
+    myInputIndices,
+    sendingNftIds,
+    receivingNftIds,
+    pudimReceivedSats,
+    unsafeReason,
+  };
+}
+
+export function acceptAssetTradePsbt(params: {
+  offerCode: string;
+  account: DerivedAccount;
+  knownNfts: Map<string, NftItem>;
+}): string {
+  const { offerCode, account, knownNfts } = params;
+  const check = inspectAssetTradePsbt({ offerCode, account, knownNfts });
+  if (check.unsafeReason) {
+    throw new Error(check.unsafeReason);
+  }
+  if (check.myInputIndices.length === 0) {
+    throw new Error('Nenhum NFT da sua carteira foi encontrado nesta proposta.');
+  }
+
+  const psbtBytes = base64.decode(offerCode.trim().replace(/\s+/g, ''));
+  const tx = btc.Transaction.fromPSBT(psbtBytes, {
+    allowUnknownOutputs: true,
+    allowUnknownInputs: true,
+    allowLegacyWitnessUtxo: true,
+  });
+
+  const isFinalized = (inp: ReturnType<typeof tx.getInput>): boolean =>
+    Boolean(
+      (inp.finalScriptWitness && inp.finalScriptWitness.length > 0) ||
+        (inp.finalScriptSig && inp.finalScriptSig.length > 0),
+    );
+
+  for (const idx of check.myInputIndices) {
+    if (!isFinalized(tx.getInput(idx))) {
+      tx.signIdx(account.privateKey, idx);
+    }
+  }
+
+  for (let i = 0; i < tx.inputsLength; i += 1) {
+    if (!isFinalized(tx.getInput(i))) {
+      tx.finalizeIdx(i);
+    }
+  }
+
+  return hex.encode(tx.extract());
 }
