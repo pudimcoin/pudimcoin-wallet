@@ -34,6 +34,8 @@ function getMediaKind(uri: string): 'image' | 'audio' | 'file' {
   return 'file';
 }
 
+const PROBED_KIND_CACHE = new Map<string, 'image' | 'audio' | 'file'>();
+
 interface NftPreviewProps {
   uri: string;
   alt: string;
@@ -42,22 +44,32 @@ interface NftPreviewProps {
 
 export function NftPreview({ uri, alt, className = '' }: NftPreviewProps) {
   const [failed, setFailed] = useState(false);
-  const [probedKind, setProbedKind] = useState<'image' | 'audio' | 'file' | null>(null);
   const proxiedUrl = getProxiedMediaUrl(uri);
   const extKind = getMediaKind(uri);
+  const [probedKind, setProbedKind] = useState<'image' | 'audio' | 'file' | null>(() =>
+    proxiedUrl && extKind === 'file' ? (PROBED_KIND_CACHE.get(proxiedUrl) ?? null) : null,
+  );
 
   useEffect(() => {
     setFailed(false);
+    if (!proxiedUrl || extKind !== 'file') {
+      setProbedKind(null);
+      return;
+    }
+    const cached = PROBED_KIND_CACHE.get(proxiedUrl);
+    if (cached) {
+      setProbedKind(cached);
+      return;
+    }
     setProbedKind(null);
-    if (!proxiedUrl || extKind !== 'file') return;
     let active = true;
     void fetch(proxiedUrl, { method: 'HEAD' })
       .then((res) => {
-        if (!active || !res.ok) return;
-        const ct = res.headers.get('content-type')?.toLowerCase() ?? '';
-        if (ct.startsWith('image/')) setProbedKind('image');
-        else if (ct.startsWith('audio/')) setProbedKind('audio');
-        else setProbedKind('file');
+        if (!active) return;
+        const ct = res.ok ? (res.headers.get('content-type')?.toLowerCase() ?? '') : '';
+        const resolved = ct.startsWith('image/') ? 'image' : ct.startsWith('audio/') ? 'audio' : 'file';
+        if (res.ok) PROBED_KIND_CACHE.set(proxiedUrl, resolved);
+        setProbedKind(resolved);
       })
       .catch(() => {
         if (active) setProbedKind('file');
@@ -66,6 +78,14 @@ export function NftPreview({ uri, alt, className = '' }: NftPreviewProps) {
       active = false;
     };
   }, [proxiedUrl, extKind]);
+
+  if (proxiedUrl && extKind === 'file' && probedKind === null && !failed) {
+    return (
+      <div
+        className={`flex aspect-square w-full animate-pulse items-center justify-center rounded-xl bg-stone-200 dark:bg-stone-800 ${className}`}
+      />
+    );
+  }
 
   const kind = extKind !== 'file' ? extKind : (probedKind ?? 'file');
 

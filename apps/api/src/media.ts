@@ -26,8 +26,8 @@ const ALLOWED_AUDIO_TYPES = new Set([
 ]);
 
 const IPFS_GATEWAYS = [
-  'https://gateway.pinata.cloud/ipfs/',
   'https://ipfs.filebase.io/ipfs/',
+  'https://gateway.pinata.cloud/ipfs/',
   'https://4everland.io/ipfs/',
   'https://ipfs.io/ipfs/',
   'https://dweb.link/ipfs/',
