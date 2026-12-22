@@ -3,6 +3,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { loadEnv } from './env.js';
+import { WalletEventHub } from './events.js';
 import { ChainIndexer } from './indexer.js';
 import { registerRoutes } from './routes.js';
 import { PudimRpcClient } from './rpc.js';
@@ -39,10 +40,11 @@ async function main(): Promise<void> {
   });
 
   const rpc = new PudimRpcClient(env.PUDIM_RPC_URL, env.PUDIM_RPC_USER, env.PUDIM_RPC_PASS);
-  const indexer = new ChainIndexer(env.SQLITE_PATH, rpc, env.INDEXER_INTERVAL_MS);
+  const events = new WalletEventHub(500);
+  const indexer = new ChainIndexer(env.SQLITE_PATH, rpc, env.INDEXER_INTERVAL_MS, events);
   indexer.start();
 
-  registerRoutes(app, env, rpc, indexer);
+  registerRoutes(app, env, rpc, indexer, events);
 
   app.setErrorHandler((err, _req, reply) => {
     app.log.error(err);

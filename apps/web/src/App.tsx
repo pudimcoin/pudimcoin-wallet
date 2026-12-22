@@ -149,16 +149,14 @@ export function App() {
 
   useEffect(() => {
     void refreshStatus();
-    const tick = () => {
+    const onResume = () => {
       if (!document.hidden) void refreshStatus();
     };
-    const t = setInterval(tick, 15_000);
-    document.addEventListener('visibilitychange', tick);
-    window.addEventListener('online', tick);
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('online', onResume);
     return () => {
-      clearInterval(t);
-      document.removeEventListener('visibilitychange', tick);
-      window.removeEventListener('online', tick);
+      document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener('online', onResume);
     };
   }, [refreshStatus]);
 
@@ -187,20 +185,65 @@ export function App() {
   useEffect(() => {
     if (!account) return;
     void refreshWallet();
-    const tick = () => {
-      if (!document.hidden) void refreshWallet();
+
+    let source: EventSource | null = null;
+    const closeStream = () => {
+      if (source) {
+        source.close();
+        source = null;
+      }
     };
-    const t = setInterval(tick, 8_000);
-    document.addEventListener('visibilitychange', tick);
-    window.addEventListener('focus', tick);
-    window.addEventListener('online', tick);
+    const openStream = () => {
+      if (document.hidden || source) return;
+      source = new EventSource(`/api/address/${encodeURIComponent(account.address)}/events`);
+      source.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data as string) as
+            | { type: 'block'; nodeHeight: number; indexedHeight: number }
+            | { type: 'address_update' };
+          if (msg.type === 'block') {
+            setStatus((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    nodeHeight: msg.nodeHeight,
+                    indexedHeight: msg.indexedHeight,
+                    synced: msg.nodeHeight > 0 && msg.indexedHeight >= msg.nodeHeight,
+                  }
+                : prev,
+            );
+          } else if (msg.type === 'address_update') {
+            void refreshWallet();
+          }
+        } catch {
+          // Ignore malformed keepalive frames.
+        }
+      };
+    };
+
+    openStream();
+    const onVisibility = () => {
+      if (document.hidden) {
+        closeStream();
+      } else {
+        void refreshWallet();
+        openStream();
+      }
+    };
+    const onOnline = () => {
+      void refreshWallet();
+      void refreshStatus();
+      openStream();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
     return () => {
-      clearInterval(t);
-      document.removeEventListener('visibilitychange', tick);
-      window.removeEventListener('focus', tick);
-      window.removeEventListener('online', tick);
+      closeStream();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
     };
-  }, [account, refreshWallet]);
+  }, [account, refreshWallet, refreshStatus]);
 
   useEffect(() => {
     if (!account) {

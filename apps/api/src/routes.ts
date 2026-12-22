@@ -11,10 +11,17 @@ import {
   UtxosResponseSchema,
 } from '@pudimcoin/shared';
 import type { AppEnv } from './env.js';
+import type { WalletEventHub } from './events.js';
 import type { ChainIndexer } from './indexer.js';
 import { RpcError, type PudimRpcClient } from './rpc.js';
 
-export function registerRoutes(app: FastifyInstance, env: AppEnv, rpc: PudimRpcClient, indexer: ChainIndexer): void {
+export function registerRoutes(
+  app: FastifyInstance,
+  env: AppEnv,
+  rpc: PudimRpcClient,
+  indexer: ChainIndexer,
+  events: WalletEventHub,
+): void {
   app.get('/api/health', async () => ({ ok: true }));
 
   app.get('/api/status', async (_req, reply) => {
@@ -103,12 +110,52 @@ export function registerRoutes(app: FastifyInstance, env: AppEnv, rpc: PudimRpcC
     });
   });
 
+  app.get('/api/address/:address/events', async (req, reply) => {
+    const parsed = AddressParamSchema.safeParse(req.params);
+    if (!parsed.success) return reply.status(400).send({ error: 'Invalid address', code: 'BAD_ADDRESS' });
+
+    const { address } = parsed.data;
+    const valid = await rpc.validateAddress(address).catch(() => false);
+    if (!valid) return reply.status(400).send({ error: 'Invalid Pudimcoin address', code: 'BAD_ADDRESS' });
+
+    reply.hijack();
+    const res = reply.raw;
+    if (!events.subscribe(address, res)) {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Too many active event streams', code: 'SSE_LIMIT' }));
+      return;
+    }
+
+    const origin = req.headers.origin;
+    const allowedOrigins = env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);
+    const headers: Record<string, string> = {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    };
+    if (origin && allowedOrigins.includes(origin)) {
+      headers['access-control-allow-origin'] = origin;
+    }
+    res.writeHead(200, headers);
+
+    const status = await indexer.getStatus().catch(() => null);
+    if (status) {
+      res.write(`data: ${JSON.stringify({ type: 'block', nodeHeight: status.nodeHeight, indexedHeight: status.indexedHeight })}\n\n`);
+    }
+
+    req.raw.on('close', () => {
+      events.unsubscribe(address, res);
+    });
+  });
+
   app.post('/api/tx/broadcast', async (req, reply) => {
     const parsed = BroadcastRequestSchema.safeParse(req.body);
     if (!parsed.success) return reply.status(400).send({ error: 'Invalid raw transaction hex', code: 'BAD_TX' });
 
     try {
       const txid = await rpc.sendRawTransaction(parsed.data.rawTxHex);
+      void indexer.notifyTxBroadcast(txid);
       return BroadcastResponseSchema.parse({ txid });
     } catch (err) {
       const msg = err instanceof RpcError ? err.message : 'Broadcast rejected';

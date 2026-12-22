@@ -8,6 +8,7 @@ import {
   type TxHistoryItem,
   type Utxo,
 } from '@pudimcoin/shared';
+import type { WalletEventHub } from './events.js';
 import type { PudimRpcClient, RpcBlock, RpcBlockTx, RpcBlockTxVout } from './rpc.js';
 
 function pudimFloatToSats(value: number): bigint {
@@ -57,11 +58,14 @@ export class ChainIndexer {
   private indexedHeight = -1;
   private lastFeeRate = 10;
   private lastFeeAt = 0;
+  private seenMempoolTxids = new Set<string>();
+  private keepAliveTimer: NodeJS.Timeout | null = null;
 
   constructor(
     sqlitePath: string,
     private readonly rpc: PudimRpcClient,
     private readonly intervalMs: number,
+    private readonly events?: WalletEventHub,
   ) {
     mkdirSync(dirname(sqlitePath), { recursive: true });
     this.db = new Database(sqlitePath);
@@ -117,6 +121,11 @@ export class ChainIndexer {
     this.timer = setInterval(() => {
       void this.syncTick();
     }, this.intervalMs);
+    if (this.events) {
+      this.keepAliveTimer = setInterval(() => {
+        this.events?.keepAlive();
+      }, 25_000);
+    }
   }
 
   stop(): void {
@@ -124,6 +133,11 @@ export class ChainIndexer {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+    this.events?.closeAll();
     this.db.close();
   }
 
@@ -147,7 +161,9 @@ export class ChainIndexer {
     this.syncing = true;
     try {
       const tipHeight = await this.rpc.getBlockCount();
+      const tipChanged = tipHeight !== this.nodeHeight;
       this.nodeHeight = tipHeight;
+      const touched = new Set<string>();
 
       // Roll back orphaned blocks before indexing forward.
       while (this.indexedHeight >= 0) {
@@ -157,7 +173,7 @@ export class ChainIndexer {
         if (!local) break;
         const remoteHash = await this.rpc.getBlockHash(this.indexedHeight);
         if (remoteHash === local.hash) break;
-        this.rollbackBlock(this.indexedHeight);
+        for (const addr of this.rollbackBlock(this.indexedHeight)) touched.add(addr);
         this.indexedHeight -= 1;
       }
 
@@ -167,9 +183,20 @@ export class ChainIndexer {
         const nextHeight = this.indexedHeight + 1;
         const hash = await this.rpc.getBlockHash(nextHeight);
         const block = await this.rpc.getBlock(hash);
-        this.indexBlock(block);
+        for (const addr of this.indexBlock(block)) touched.add(addr);
         this.indexedHeight = nextHeight;
         processed += 1;
+      }
+
+      if (this.events && (processed > 0 || tipChanged)) {
+        this.events.broadcastBlock(this.nodeHeight, Math.max(0, this.indexedHeight));
+      }
+      if (this.events && touched.size > 0) {
+        this.events.notifyAddresses(touched, 'block');
+      }
+
+      if (this.events && this.events.size > 0) {
+        await this.scanMempoolForSubscribers();
       }
     } catch (err) {
       console.error('[indexer] sync error:', err instanceof Error ? err.message : err);
@@ -178,17 +205,24 @@ export class ChainIndexer {
     }
   }
 
-  private rollbackBlock(height: number): void {
+  private rollbackBlock(height: number): Set<string> {
+    const affected = new Set<string>();
     const tx = this.db.transaction(() => {
+      const histRows = this.db.prepare('SELECT DISTINCT address FROM tx_history WHERE height = ?').all(height) as Array<{
+        address: string;
+      }>;
+      for (const r of histRows) affected.add(r.address);
       this.db.prepare('UPDATE utxos SET spent_txid = NULL, spent_height = NULL WHERE spent_height = ?').run(height);
       this.db.prepare('DELETE FROM utxos WHERE height = ?').run(height);
       this.db.prepare('DELETE FROM tx_history WHERE height = ?').run(height);
       this.db.prepare('DELETE FROM blocks WHERE height = ?').run(height);
     });
     tx();
+    return affected;
   }
 
-  private indexBlock(block: RpcBlock): void {
+  private indexBlock(block: RpcBlock): Set<string> {
+    const touched = new Set<string>();
     const insertBlock = this.db.prepare('INSERT OR REPLACE INTO blocks(height, hash, time) VALUES (?, ?, ?)');
     const findUtxo = this.db.prepare('SELECT address, value_sats FROM utxos WHERE txid = ? AND vout = ?');
     const markSpent = this.db.prepare('UPDATE utxos SET spent_txid = ?, spent_height = ? WHERE txid = ? AND vout = ?');
@@ -240,10 +274,77 @@ export class ChainIndexer {
 
         for (const [addr, delta] of deltas) {
           insertHistory.run(tx.txid, addr, delta.toString(), block.height, block.time, isAssetTx ? 1 : 0);
+          touched.add(addr);
         }
       }
     });
     apply();
+    return touched;
+  }
+
+  async notifyTxBroadcast(txid: string): Promise<void> {
+    if (!this.events || this.events.size === 0) return;
+    let tx: RpcBlockTx;
+    try {
+      tx = await this.rpc.getRawTransaction(txid);
+    } catch {
+      return;
+    }
+
+    const findUtxo = this.db.prepare('SELECT address FROM utxos WHERE txid = ? AND vout = ?');
+    const touched = new Set<string>();
+    for (const vin of tx.vin) {
+      if (!vin.txid || vin.vout === undefined) continue;
+      const prev = findUtxo.get(vin.txid, vin.vout) as { address: string } | undefined;
+      if (prev && this.events.hasSubscribers(prev.address)) touched.add(prev.address);
+    }
+    for (const vout of tx.vout) {
+      const addr = extractAddress(vout);
+      if (addr && this.events.hasSubscribers(addr)) touched.add(addr);
+    }
+    this.seenMempoolTxids.add(txid);
+    if (touched.size > 0) {
+      this.events.notifyAddresses(touched, 'broadcast');
+    }
+  }
+
+  private async scanMempoolForSubscribers(): Promise<void> {
+    if (!this.events || this.events.size === 0) return;
+    let txids: string[];
+    try {
+      txids = await this.rpc.getRawMempool();
+    } catch {
+      return;
+    }
+
+    const currentSet = new Set(txids);
+    const findUtxo = this.db.prepare('SELECT address FROM utxos WHERE txid = ? AND vout = ?');
+    const touched = new Set<string>();
+
+    for (const txid of txids) {
+      if (this.seenMempoolTxids.has(txid)) continue;
+      let tx: RpcBlockTx;
+      try {
+        tx = await this.rpc.getRawTransaction(txid);
+      } catch {
+        continue;
+      }
+
+      for (const vin of tx.vin) {
+        if (!vin.txid || vin.vout === undefined) continue;
+        const prev = findUtxo.get(vin.txid, vin.vout) as { address: string } | undefined;
+        if (prev && this.events.hasSubscribers(prev.address)) touched.add(prev.address);
+      }
+      for (const vout of tx.vout) {
+        const addr = extractAddress(vout);
+        if (addr && this.events.hasSubscribers(addr)) touched.add(addr);
+      }
+    }
+
+    this.seenMempoolTxids = currentSet;
+    if (touched.size > 0) {
+      this.events.notifyAddresses(touched, 'mempool');
+    }
   }
 
   private async getMempoolDelta(address: string): Promise<MempoolDelta> {
