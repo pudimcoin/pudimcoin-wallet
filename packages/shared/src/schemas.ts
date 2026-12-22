@@ -81,6 +81,67 @@ export const ResolveHandleResponseSchema = z.object({
   address: z.string().nullable(),
 });
 
+export const CheckHandleResponseSchema = z.object({
+  handle: z.string(),
+  normalized: z.string(),
+  valid: z.boolean(),
+  available: z.boolean(),
+  burnFeeSats: z.string().regex(/^\d+$/),
+});
+
+export const HandleOfferSchema = z.object({
+  handle: z.string(),
+  name: z.string(),
+  fromAddress: z.string(),
+  toAddress: z.string(),
+  ownerTxid: HexHashSchema,
+  ownerVout: z.number().int().nonnegative(),
+  ownerScriptPubKeyHex: z.string().regex(/^[0-9a-fA-F]+$/).nullable(),
+  offerTxid: HexHashSchema,
+  offerVout: z.number().int().nonnegative(),
+  offerScriptPubKeyHex: z.string().regex(/^[0-9a-fA-F]+$/).nullable(),
+  height: z.number().int().nonnegative().nullable(),
+  pending: z.boolean(),
+});
+
+export const HandleStateResponseSchema = z.object({
+  address: z.string(),
+  owned: z
+    .object({
+      handle: z.string(),
+      name: z.string(),
+      txid: HexHashSchema,
+      vout: z.number().int().nonnegative(),
+      scriptPubKeyHex: z.string().regex(/^[0-9a-fA-F]+$/).nullable(),
+      registeredHeight: z.number().int().nonnegative(),
+      updatedHeight: z.number().int().nonnegative(),
+      hasOutgoingOffer: z.boolean(),
+    })
+    .nullable(),
+  incomingOffers: z.array(HandleOfferSchema),
+  outgoingOffer: HandleOfferSchema.nullable(),
+});
+
+export const ProfileResponseSchema = z.object({
+  address: z.string(),
+  handle: z.string().nullable(),
+  bio: z.string(),
+  bioUpdatedHeight: z.number().int().nonnegative(),
+  nftCount: z.number().int().nonnegative(),
+});
+
+export const UserSearchItemSchema = z.object({
+  handle: z.string().nullable(),
+  address: z.string(),
+  bio: z.string(),
+  nftCount: z.number().int().nonnegative(),
+});
+
+export const SearchUsersResponseSchema = z.object({
+  query: z.string(),
+  users: z.array(UserSearchItemSchema),
+});
+
 export const ApiErrorSchema = z.object({
   error: z.string(),
   code: z.string().optional(),
@@ -95,3 +156,9 @@ export type HistoryResponse = z.infer<typeof HistoryResponseSchema>;
 export type BroadcastRequest = z.infer<typeof BroadcastRequestSchema>;
 export type BroadcastResponse = z.infer<typeof BroadcastResponseSchema>;
 export type ResolveHandleResponse = z.infer<typeof ResolveHandleResponseSchema>;
+export type CheckHandleResponse = z.infer<typeof CheckHandleResponseSchema>;
+export type HandleOffer = z.infer<typeof HandleOfferSchema>;
+export type HandleStateResponse = z.infer<typeof HandleStateResponseSchema>;
+export type ProfileResponse = z.infer<typeof ProfileResponseSchema>;
+export type UserSearchItem = z.infer<typeof UserSearchItemSchema>;
+export type SearchUsersResponse = z.infer<typeof SearchUsersResponseSchema>;

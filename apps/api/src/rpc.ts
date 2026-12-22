@@ -39,14 +39,36 @@ export interface RpcBlock {
 
 export interface RpcHandleResult {
   handle: string;
+  name: string;
   address: string;
+  txid: string;
+  vout: number;
+  registered_height: number;
+  updated_height: number;
   active: boolean;
+}
+
+export interface RpcCheckHandleResult {
+  normalized: string;
+  valid: boolean;
+  available: boolean;
+  burn_fee: number;
 }
 
 export interface RpcProfileResult {
   address: string;
   handle?: string;
   has_handle?: boolean;
+  bio?: string;
+  bio_updated_height?: number;
+  nft_count?: number;
+}
+
+export interface RpcSearchUserItem {
+  handle: string;
+  address: string;
+  bio: string;
+  nft_count: number;
 }
 
 export class PudimRpcClient {
@@ -139,6 +161,23 @@ export class PudimRpcClient {
       if (err instanceof RpcError && err.code === -5) return null;
       throw err;
     }
+  }
+
+  async checkHandle(handle: string): Promise<RpcCheckHandleResult> {
+    return this.call<RpcCheckHandleResult>('checkhandle', [handle]);
+  }
+
+  async getProfile(query: string): Promise<RpcProfileResult | null> {
+    try {
+      return await this.call<RpcProfileResult>('getprofile', [query]);
+    } catch (err) {
+      if (err instanceof RpcError && err.code === -5) return null;
+      throw err;
+    }
+  }
+
+  async searchUsers(query: string, count = 30): Promise<RpcSearchUserItem[]> {
+    return this.call<RpcSearchUserItem[]>('searchusers', [query, count]);
   }
 
   async getAddressHandle(address: string): Promise<string | null> {

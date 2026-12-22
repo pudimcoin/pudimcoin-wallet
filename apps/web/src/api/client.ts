@@ -1,14 +1,22 @@
 import {
   BalanceResponseSchema,
   BroadcastResponseSchema,
+  CheckHandleResponseSchema,
+  HandleStateResponseSchema,
   HistoryResponseSchema,
+  ProfileResponseSchema,
   ResolveHandleResponseSchema,
+  SearchUsersResponseSchema,
   StatusResponseSchema,
   UtxosResponseSchema,
   type BalanceResponse,
   type BroadcastResponse,
+  type CheckHandleResponse,
+  type HandleStateResponse,
   type HistoryResponse,
+  type ProfileResponse,
   type ResolveHandleResponse,
+  type SearchUsersResponse,
   type StatusResponse,
   type UtxosResponse,
 } from '@pudimcoin/shared';
@@ -54,6 +62,19 @@ export const walletApi = {
   resolveHandle(handle: string): Promise<ResolveHandleResponse> {
     const norm = handle.trim().replace(/^@/, '').toLowerCase();
     return requestJson(`/handle/${encodeURIComponent(norm)}`, ResolveHandleResponseSchema);
+  },
+  checkHandle(handle: string): Promise<CheckHandleResponse> {
+    const norm = handle.trim().replace(/^@/, '').toLowerCase();
+    return requestJson(`/handle/${encodeURIComponent(norm)}/check`, CheckHandleResponseSchema);
+  },
+  getHandleState(address: string): Promise<HandleStateResponse> {
+    return requestJson(`/address/${encodeURIComponent(address)}/handles`, HandleStateResponseSchema);
+  },
+  getProfile(query: string): Promise<ProfileResponse> {
+    return requestJson(`/profile/${encodeURIComponent(query.trim())}`, ProfileResponseSchema);
+  },
+  searchUsers(query: string): Promise<SearchUsersResponse> {
+    return requestJson(`/users/search?q=${encodeURIComponent(query.trim())}`, SearchUsersResponseSchema);
   },
   broadcast(rawTxHex: string): Promise<BroadcastResponse> {
     return requestJson('/tx/broadcast', BroadcastResponseSchema, {

@@ -1,7 +1,13 @@
+import { hex } from '@scure/base';
+import * as btc from '@scure/btc-signer';
+import { PUDIM_NETWORKS } from '@pudimcoin/shared';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildAndSignP2wpkhTx,
+  buildHandleRegisterTx,
+  buildHandleTransferTx,
+  buildProfileSetBioTx,
   createMnemonic,
   deriveAccount,
   isValidMnemonic,
@@ -119,4 +125,50 @@ test('builds and signs a valid P2WPKH transaction without touching asset UTXOs',
   assert.ok(built.feeSats > 0n);
   assert.ok(built.changeSats > 399_000_000n);
   assert.match(built.rawTxHex, /^[0-9a-f]+$/);
+});
+
+test('builds handle register, handle transfer, and profile bio transactions', () => {
+  const sender = deriveAccount(TEST_MNEMONIC, 'regtest', 0);
+  const receiver = deriveAccount(TEST_MNEMONIC, 'regtest', 1);
+  const senderScriptHex = hex.encode(btc.p2wpkh(sender.publicKey, PUDIM_NETWORKS.regtest).script);
+  const fundingUtxo = {
+    txid: 'cc'.repeat(32),
+    vout: 0,
+    valueSats: '10000000000',
+    scriptPubKeyHex: senderScriptHex,
+    height: 10,
+    confirmations: 50,
+    coinbase: false,
+    mature: true,
+    isAssetProtected: false,
+  };
+
+  const reg = buildHandleRegisterTx({
+    account: sender,
+    utxos: [fundingUtxo],
+    handle: '@pudimuser',
+    feeRateSatPerVbyte: 10,
+  });
+  assert.ok(reg.changeSats > 4_999_000_000n);
+  assert.match(reg.rawTxHex, /^[0-9a-f]+$/);
+
+  const tr = buildHandleTransferTx({
+    account: sender,
+    utxos: [fundingUtxo],
+    handle: '@pudimuser',
+    ownerOutpoint: { txid: 'dd'.repeat(32), vout: 1 },
+    toAddress: receiver.address,
+    feeRateSatPerVbyte: 10,
+  });
+  assert.equal(tr.inputCount, 2);
+  assert.match(tr.rawTxHex, /^[0-9a-f]+$/);
+
+  const bio = buildProfileSetBioTx({
+    account: sender,
+    utxos: [fundingUtxo],
+    bio: 'Amante de pudim!',
+    feeRateSatPerVbyte: 10,
+  });
+  assert.ok(bio.changeSats >= 10_000n);
+  assert.match(bio.rawTxHex, /^[0-9a-f]+$/);
 });

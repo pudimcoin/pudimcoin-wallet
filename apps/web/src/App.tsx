@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  AtSign,
   Check,
   Copy,
   History as HistoryIcon,
@@ -16,10 +17,12 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  User,
   Wallet,
 } from 'lucide-react';
 import type {
   BalanceResponse,
+  HandleStateResponse,
   PudimNetworkId,
   StatusResponse,
   TxHistoryItem,
@@ -29,7 +32,9 @@ import { walletApi } from './api/client';
 import { BrandLogo } from './components/BrandLogo';
 import { Button } from './components/Button';
 import { Card } from './components/Card';
+import { HandleTab } from './components/HandleTab';
 import { MnemonicGrid } from './components/MnemonicGrid';
+import { ProfileTab } from './components/ProfileTab';
 import {
   decryptMnemonic,
   deleteVault,
@@ -48,7 +53,7 @@ import {
   type DerivedAccount,
 } from './lib/wallet';
 
-type TabId = 'home' | 'send' | 'receive' | 'history' | 'settings';
+type TabId = 'home' | 'send' | 'receive' | 'handles' | 'profiles' | 'history' | 'settings';
 type OnboardingStep = 'welcome' | 'create-show' | 'create-password' | 'import';
 
 const AUTO_LOCK_MS = 10 * 60 * 1000;
@@ -79,6 +84,7 @@ export function App() {
   const [busy, setBusy] = useState(false);
 
   const [balance, setBalance] = useState<BalanceResponse | null>(null);
+  const [handleState, setHandleState] = useState<HandleStateResponse | null>(null);
   const [utxos, setUtxos] = useState<Utxo[]>([]);
   const [history, setHistory] = useState<TxHistoryItem[]>([]);
   const [syncingWallet, setSyncingWallet] = useState(false);
@@ -165,14 +171,16 @@ export function App() {
     walletInFlightRef.current = true;
     setSyncingWallet(true);
     try {
-      const [bal, utxoRes, histRes] = await Promise.all([
+      const [bal, utxoRes, histRes, hState] = await Promise.all([
         walletApi.getBalance(account.address),
         walletApi.getUtxos(account.address),
         walletApi.getHistory(account.address),
+        walletApi.getHandleState(account.address),
       ]);
       setBalance(bal);
       setUtxos(utxoRes.utxos);
       setHistory(histRes.items);
+      setHandleState(hState);
       setWalletError(null);
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : 'Erro ao atualizar carteira');
@@ -694,10 +702,12 @@ export function App() {
     );
   }
 
-  const navItems: Array<{ id: TabId; label: string; icon: typeof Home }> = [
+  const navItems: Array<{ id: TabId; label: string; icon: typeof Home; badge?: number }> = [
     { id: 'home', label: 'Início', icon: Home },
     { id: 'send', label: 'Enviar', icon: ArrowUpRight },
     { id: 'receive', label: 'Receber', icon: ArrowDownLeft },
+    { id: 'handles', label: 'Handle', icon: AtSign, badge: handleState?.incomingOffers.length ?? 0 },
+    { id: 'profiles', label: 'Perfis', icon: User },
     { id: 'history', label: 'Histórico', icon: HistoryIcon },
     { id: 'settings', label: 'Ajustes', icon: Settings },
   ];
@@ -730,12 +740,12 @@ export function App() {
         </div>
       </header>
 
-      <nav className="hidden gap-1 border-b border-stone-200 bg-white px-4 py-2 sm:flex dark:border-stone-800 dark:bg-stone-900">
-        {navItems.map(({ id, label, icon: Icon }) => (
+      <nav className="hidden gap-1 overflow-x-auto border-b border-stone-200 bg-white px-4 py-2 sm:flex dark:border-stone-800 dark:bg-stone-900">
+        {navItems.map(({ id, label, icon: Icon, badge }) => (
           <button
             key={id}
             onClick={() => setTab(id)}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+            className={`relative inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
               tab === id
                 ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
                 : 'text-stone-600 hover:bg-stone-100 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-100'
@@ -743,6 +753,9 @@ export function App() {
           >
             <Icon className="h-4 w-4" />
             {label}
+            {badge ? (
+              <span className="rounded-full bg-amber-600 px-1.5 text-[10px] font-bold text-white">{badge}</span>
+            ) : null}
           </button>
         ))}
       </nav>
@@ -767,14 +780,19 @@ export function App() {
                     {account.address}
                   </p>
                 </div>
-                <Button variant="secondary" onClick={() => void handleCopy(account.address)}>
-                  {copied ? (
-                    <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                  {copied ? 'Copiado' : 'Copiar'}
-                </Button>
+                <div className="flex shrink-0 flex-col gap-1.5 sm:flex-row">
+                  <Button variant="secondary" onClick={() => setTab('handles')}>
+                    {balance?.handle ? 'Gerenciar handle' : 'Criar handle'}
+                  </Button>
+                  <Button variant="secondary" onClick={() => void handleCopy(account.address)}>
+                    {copied ? (
+                      <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Copy className="h-4 w-4" />
+                    )}
+                    {copied ? 'Copiado' : 'Copiar'}
+                  </Button>
+                </div>
               </div>
             </Card>
 
@@ -822,6 +840,16 @@ export function App() {
                 <Button fullWidth variant="secondary" onClick={() => setTab('receive')}>
                   <ArrowDownLeft className="h-4 w-4" />
                   Receber
+                </Button>
+              </div>
+              <div className="mt-2.5 grid grid-cols-2 gap-3 sm:hidden">
+                <Button fullWidth variant="secondary" onClick={() => setTab('handles')}>
+                  <AtSign className="h-4 w-4" />
+                  {handleState?.incomingOffers.length ? `Handle (${handleState.incomingOffers.length})` : 'Handle'}
+                </Button>
+                <Button fullWidth variant="secondary" onClick={() => setTab('profiles')}>
+                  <User className="h-4 w-4" />
+                  Perfis
                 </Button>
               </div>
             </Card>
@@ -989,6 +1017,32 @@ export function App() {
           </Card>
         )}
 
+        {tab === 'handles' && (
+          <HandleTab
+            account={account}
+            utxos={utxos}
+            handleState={handleState}
+            feeRateSatPerVbyte={status?.suggestedFeeRateSatPerVbyte ?? 10}
+            onRefresh={refreshWallet}
+          />
+        )}
+
+        {tab === 'profiles' && (
+          <ProfileTab
+            account={account}
+            utxos={utxos}
+            feeRateSatPerVbyte={status?.suggestedFeeRateSatPerVbyte ?? 10}
+            onRefresh={refreshWallet}
+            onSendTo={(target) => {
+              setSendTo(target);
+              setConfirmSend(null);
+              setSendError(null);
+              setSendTxid(null);
+              setTab('send');
+            }}
+          />
+        )}
+
         {tab === 'history' && (
           <Card>
             <h2 className="mb-3 text-lg font-semibold">Histórico</h2>
@@ -1125,18 +1179,20 @@ export function App() {
       </main>
 
       <nav className="safe-pb fixed right-0 bottom-0 left-0 z-10 grid grid-cols-5 border-t border-stone-200 bg-white/95 px-2 pt-2 backdrop-blur sm:hidden dark:border-stone-800 dark:bg-stone-900/95">
-        {navItems.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            onClick={() => setTab(id)}
-            className={`flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] font-medium ${
-              tab === id ? 'text-amber-700 dark:text-amber-400' : 'text-stone-500 dark:text-stone-400'
-            }`}
-          >
-            <Icon className="h-5 w-5" />
-            {label}
-          </button>
-        ))}
+        {navItems
+          .filter((i) => i.id !== 'handles' && i.id !== 'profiles')
+          .map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setTab(id)}
+              className={`flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] font-medium ${
+                tab === id ? 'text-amber-700 dark:text-amber-400' : 'text-stone-500 dark:text-stone-400'
+              }`}
+            >
+              <Icon className="h-5 w-5" />
+              {label}
+            </button>
+          ))}
       </nav>
     </div>
   );

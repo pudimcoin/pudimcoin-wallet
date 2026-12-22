@@ -50,6 +50,7 @@ export const ASSET_PROTOCOL_VERSION = 0x01;
 export const ASSET_UTXO_VALUE = 10_000n;
 export const DUST_THRESHOLD_SATS = 5_460n;
 export const COINBASE_MATURITY = 50;
+export const PROFILE_BIO_MAX_LEN = 250;
 
 export const ASSET_FEES = {
   handleRegister: 50n * COIN_SATS,

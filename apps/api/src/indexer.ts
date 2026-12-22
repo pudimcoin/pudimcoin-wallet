@@ -2,9 +2,11 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import {
+  ASSET_OPCODES,
   ASSET_UTXO_VALUE,
   COINBASE_MATURITY,
-  isAssetOpReturnHex,
+  parseAssetOpReturnHex,
+  type HandleOffer,
   type TxHistoryItem,
   type Utxo,
 } from '@pudimcoin/shared';
@@ -21,8 +23,31 @@ function extractAddress(vout: RpcBlockTxVout): string | null {
   return null;
 }
 
-function txHasAssetPayload(tx: RpcBlockTx): boolean {
-  return tx.vout.some((o) => isAssetOpReturnHex(o.scriptPubKey.hex));
+function parseAssetTx(tx: RpcBlockTx): ReturnType<typeof parseAssetOpReturnHex> {
+  for (const o of tx.vout) {
+    const parsed = parseAssetOpReturnHex(o.scriptPubKey.hex);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function opcodeProtectsAssetUtxo(opcode: number): boolean {
+  return (
+    opcode !== ASSET_OPCODES.PROFILE_SET_BIO &&
+    opcode !== ASSET_OPCODES.HANDLE_BURN &&
+    opcode !== ASSET_OPCODES.HANDLE_REJECT
+  );
+}
+
+interface HandleOfferRow {
+  handle: string;
+  from_address: string;
+  to_address: string;
+  owner_txid: string;
+  owner_vout: number;
+  offer_txid: string;
+  offer_vout: number;
+  height: number;
 }
 
 interface UtxoRow {
@@ -112,6 +137,27 @@ export class ChainIndexer {
       );
       CREATE INDEX IF NOT EXISTS idx_history_addr_height ON tx_history(address, height DESC);
       CREATE INDEX IF NOT EXISTS idx_history_height ON tx_history(height);
+
+      CREATE TABLE IF NOT EXISTS handle_offers (
+        handle TEXT PRIMARY KEY,
+        from_address TEXT NOT NULL,
+        to_address TEXT NOT NULL,
+        owner_txid TEXT NOT NULL,
+        owner_vout INTEGER NOT NULL,
+        offer_txid TEXT NOT NULL,
+        offer_vout INTEGER NOT NULL,
+        height INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_handle_offers_to ON handle_offers(to_address);
+      CREATE INDEX IF NOT EXISTS idx_handle_offers_from ON handle_offers(from_address);
+
+      CREATE TABLE IF NOT EXISTS handle_offer_undo (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        height INTEGER NOT NULL,
+        handle TEXT NOT NULL,
+        prev_json TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_handle_offer_undo_height ON handle_offer_undo(height);
     `);
   }
 
@@ -212,6 +258,35 @@ export class ChainIndexer {
         address: string;
       }>;
       for (const r of histRows) affected.add(r.address);
+      const undoRows = this.db
+        .prepare('SELECT handle, prev_json FROM handle_offer_undo WHERE height = ? ORDER BY id DESC')
+        .all(height) as Array<{ handle: string; prev_json: string | null }>;
+      for (const u of undoRows) {
+        if (!u.prev_json) {
+          this.db.prepare('DELETE FROM handle_offers WHERE handle = ?').run(u.handle);
+        } else {
+          const prev = JSON.parse(u.prev_json) as HandleOfferRow;
+          affected.add(prev.from_address);
+          affected.add(prev.to_address);
+          this.db
+            .prepare(
+              `INSERT OR REPLACE INTO handle_offers(
+                 handle, from_address, to_address, owner_txid, owner_vout, offer_txid, offer_vout, height
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              prev.handle,
+              prev.from_address,
+              prev.to_address,
+              prev.owner_txid,
+              prev.owner_vout,
+              prev.offer_txid,
+              prev.offer_vout,
+              prev.height,
+            );
+        }
+      }
+      this.db.prepare('DELETE FROM handle_offer_undo WHERE height = ?').run(height);
       this.db.prepare('UPDATE utxos SET spent_txid = NULL, spent_height = NULL WHERE spent_height = ?').run(height);
       this.db.prepare('DELETE FROM utxos WHERE height = ?').run(height);
       this.db.prepare('DELETE FROM tx_history WHERE height = ?').run(height);
@@ -235,12 +310,22 @@ export class ChainIndexer {
       INSERT OR REPLACE INTO tx_history(txid, address, amount_delta_sats, height, timestamp, is_asset_tx)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
+    const getOffer = this.db.prepare('SELECT * FROM handle_offers WHERE handle = ?');
+    const insertOfferUndo = this.db.prepare('INSERT INTO handle_offer_undo(height, handle, prev_json) VALUES (?, ?, ?)');
+    const upsertOffer = this.db.prepare(`
+      INSERT OR REPLACE INTO handle_offers(
+        handle, from_address, to_address, owner_txid, owner_vout, offer_txid, offer_vout, height
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const deleteOffer = this.db.prepare('DELETE FROM handle_offers WHERE handle = ?');
 
     const apply = this.db.transaction(() => {
       insertBlock.run(block.height, block.hash, block.time);
 
       for (const tx of block.tx) {
-        const isAssetTx = txHasAssetPayload(tx);
+        const assetParsed = parseAssetTx(tx);
+        const isAssetTx = assetParsed !== null;
+        const protectsUtxo = isAssetTx && opcodeProtectsAssetUtxo(assetParsed.opcode);
         const isCoinbase = tx.vin.length > 0 && Boolean(tx.vin[0]?.coinbase);
         const deltas = new Map<string, bigint>();
 
@@ -257,8 +342,8 @@ export class ChainIndexer {
           const addr = extractAddress(vout);
           if (!addr) continue;
           const sats = pudimFloatToSats(vout.value);
-          // Any 10,000-sat output created by a PDM\0 tx is treated as a protected asset UTXO.
-          const isAssetProtected = isAssetTx && sats === ASSET_UTXO_VALUE ? 1 : 0;
+          // Only asset-bearing opcodes lock 10,000-sat outputs; PROFILE_SET_BIO/BURN/REJECT do not.
+          const isAssetProtected = protectsUtxo && sats === ASSET_UTXO_VALUE ? 1 : 0;
           insertUtxo.run(
             tx.txid,
             vout.n,
@@ -270,6 +355,33 @@ export class ChainIndexer {
             isAssetProtected,
           );
           deltas.set(addr, (deltas.get(addr) ?? 0n) + sats);
+        }
+
+        if (assetParsed?.handle) {
+          if (assetParsed.opcode === ASSET_OPCODES.HANDLE_TRANSFER && tx.vout.length >= 3) {
+            const fromAddr = extractAddress(tx.vout[1]!);
+            const toAddr = extractAddress(tx.vout[2]!);
+            if (fromAddr && toAddr) {
+              const prev = getOffer.get(assetParsed.handle) as HandleOfferRow | undefined;
+              insertOfferUndo.run(block.height, assetParsed.handle, prev ? JSON.stringify(prev) : null);
+              upsertOffer.run(assetParsed.handle, fromAddr, toAddr, tx.txid, 1, tx.txid, 2, block.height);
+              touched.add(fromAddr);
+              touched.add(toAddr);
+            }
+          } else if (
+            assetParsed.opcode === ASSET_OPCODES.HANDLE_ACCEPT ||
+            assetParsed.opcode === ASSET_OPCODES.HANDLE_REJECT ||
+            assetParsed.opcode === ASSET_OPCODES.HANDLE_CANCEL ||
+            assetParsed.opcode === ASSET_OPCODES.HANDLE_BURN
+          ) {
+            const prev = getOffer.get(assetParsed.handle) as HandleOfferRow | undefined;
+            if (prev) {
+              insertOfferUndo.run(block.height, assetParsed.handle, JSON.stringify(prev));
+              deleteOffer.run(assetParsed.handle);
+              touched.add(prev.from_address);
+              touched.add(prev.to_address);
+            }
+          }
         }
 
         for (const [addr, delta] of deltas) {
@@ -369,7 +481,9 @@ export class ChainIndexer {
         continue;
       }
 
-      const isAssetTx = txHasAssetPayload(tx);
+      const assetParsed = parseAssetTx(tx);
+      const isAssetTx = assetParsed !== null;
+      const protectsUtxo = isAssetTx && opcodeProtectsAssetUtxo(assetParsed.opcode);
       let delta = 0n;
       let touched = false;
 
@@ -398,7 +512,7 @@ export class ChainIndexer {
           confirmations: 0,
           coinbase: false,
           mature: false,
-          isAssetProtected: isAssetTx && sats === ASSET_UTXO_VALUE,
+          isAssetProtected: protectsUtxo && sats === ASSET_UTXO_VALUE,
         });
       }
 
@@ -475,5 +589,41 @@ export class ChainIndexer {
     });
 
     return [...mempool.history, ...confirmed].slice(0, limit);
+  }
+
+  getUtxoScriptHex(txid: string, vout: number): string | null {
+    const row = this.db
+      .prepare('SELECT script_pubkey_hex FROM utxos WHERE txid = ? AND vout = ?')
+      .get(txid, vout) as { script_pubkey_hex: string } | undefined;
+    return row?.script_pubkey_hex ?? null;
+  }
+
+  getAddressHandleOffers(address: string): { incomingOffers: HandleOffer[]; outgoingOffer: HandleOffer | null } {
+    const toOffer = (r: HandleOfferRow): HandleOffer => ({
+      handle: `@${r.handle}`,
+      name: r.handle,
+      fromAddress: r.from_address,
+      toAddress: r.to_address,
+      ownerTxid: r.owner_txid,
+      ownerVout: r.owner_vout,
+      ownerScriptPubKeyHex: this.getUtxoScriptHex(r.owner_txid, r.owner_vout),
+      offerTxid: r.offer_txid,
+      offerVout: r.offer_vout,
+      offerScriptPubKeyHex: this.getUtxoScriptHex(r.offer_txid, r.offer_vout),
+      height: r.height,
+      pending: false,
+    });
+
+    const inRows = this.db
+      .prepare('SELECT * FROM handle_offers WHERE to_address = ? ORDER BY height DESC')
+      .all(address) as HandleOfferRow[];
+    const outRow = this.db
+      .prepare('SELECT * FROM handle_offers WHERE from_address = ? ORDER BY height DESC LIMIT 1')
+      .get(address) as HandleOfferRow | undefined;
+
+    return {
+      incomingOffers: inRows.map(toOffer),
+      outgoingOffer: outRow ? toOffer(outRow) : null,
+    };
   }
 }

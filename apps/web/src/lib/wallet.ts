@@ -4,6 +4,11 @@ import { generateMnemonic, mnemonicToSeedSync, validateMnemonic } from '@scure/b
 import { wordlist } from '@scure/bip39/wordlists/english';
 import * as btc from '@scure/btc-signer';
 import {
+  ASSET_FEES,
+  ASSET_OPCODES,
+  ASSET_UTXO_VALUE,
+  buildHandleOpReturnScript,
+  buildProfileBioOpReturnScript,
   DUST_THRESHOLD_SATS,
   getBip84Path,
   PUDIM_NETWORKS,
@@ -175,4 +180,252 @@ export function buildAndSignP2wpkhTx(params: {
     changeSats,
     inputCount: selected.length,
   };
+}
+
+interface OutPointInput {
+  txid: string;
+  vout: number;
+  valueSats?: bigint;
+  scriptPubKeyHex?: string | null;
+}
+
+function buildAssetOpTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  opReturnScript: Uint8Array;
+  opReturnValueSats?: bigint;
+  fixedOutputs?: Array<{ address: string; amountSats: bigint }>;
+  requiredAssetInput?: OutPointInput;
+  minChangeSats?: bigint;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  const {
+    account,
+    opReturnScript,
+    opReturnValueSats = 0n,
+    fixedOutputs = [],
+    requiredAssetInput,
+    minChangeSats = DUST_THRESHOLD_SATS,
+    feeRateSatPerVbyte,
+  } = params;
+  const network = PUDIM_NETWORKS[account.network];
+  const senderScript = btc.p2wpkh(account.publicKey, network).script;
+  const feeRate = BigInt(Math.max(1, Math.ceil(feeRateSatPerVbyte)));
+
+  const fixedSum = fixedOutputs.reduce((acc, o) => acc + o.amountSats, 0n);
+  const requiredOutTotal = opReturnValueSats + fixedSum;
+
+  const selected: OutPointInput[] = [];
+  let totalIn = 0n;
+  if (requiredAssetInput) {
+    const val = requiredAssetInput.valueSats ?? ASSET_UTXO_VALUE;
+    selected.push({
+      txid: requiredAssetInput.txid,
+      vout: requiredAssetInput.vout,
+      valueSats: val,
+      scriptPubKeyHex: requiredAssetInput.scriptPubKeyHex,
+    });
+    totalIn += val;
+  }
+
+  const spendable = selectSpendableUtxos(params.utxos).filter(
+    (u) => !(requiredAssetInput && u.txid === requiredAssetInput.txid && u.vout === requiredAssetInput.vout),
+  );
+
+  const opOutCount = 1 + fixedOutputs.length;
+  const extraVbytes = BigInt(opReturnScript.length + 12);
+
+  let feeSats = 0n;
+  let changeSats = 0n;
+
+  const tryFinalize = (): boolean => {
+    const feeWithChange = (estimateVbytes(selected.length, opOutCount + 1) + extraVbytes) * feeRate;
+    if (totalIn >= requiredOutTotal + feeWithChange + minChangeSats) {
+      feeSats = feeWithChange;
+      changeSats = totalIn - requiredOutTotal - feeWithChange;
+      return true;
+    }
+    if (minChangeSats <= DUST_THRESHOLD_SATS) {
+      const feeNoChange = (estimateVbytes(selected.length, opOutCount) + extraVbytes) * feeRate;
+      if (totalIn >= requiredOutTotal + feeNoChange) {
+        feeSats = totalIn - requiredOutTotal;
+        changeSats = 0n;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (selected.length === 0 || !tryFinalize()) {
+    for (const u of spendable) {
+      selected.push({
+        txid: u.txid,
+        vout: u.vout,
+        valueSats: BigInt(u.valueSats),
+        scriptPubKeyHex: u.scriptPubKeyHex,
+      });
+      totalIn += BigInt(u.valueSats);
+      if (tryFinalize()) break;
+    }
+  }
+
+  if (feeSats === 0n) {
+    throw new Error('Saldo disponível insuficiente para esta operação (incluindo taxa da rede).');
+  }
+
+  const tx = new btc.Transaction({ allowUnknownOutputs: true });
+  for (const inp of selected) {
+    tx.addInput({
+      txid: hex.decode(inp.txid),
+      index: inp.vout,
+      witnessUtxo: {
+        script: inp.scriptPubKeyHex ? hex.decode(inp.scriptPubKeyHex) : senderScript,
+        amount: inp.valueSats ?? ASSET_UTXO_VALUE,
+      },
+    });
+  }
+
+  // Consensus requires OP_RETURN at vout[0] for all PDM\0 operations.
+  tx.addOutput({ script: opReturnScript, amount: opReturnValueSats });
+  for (const out of fixedOutputs) {
+    tx.addOutputAddress(out.address.trim(), out.amountSats, network);
+  }
+  if (changeSats >= minChangeSats) {
+    tx.addOutputAddress(account.address, changeSats, network);
+  }
+
+  tx.sign(account.privateKey);
+  tx.finalize();
+
+  return {
+    rawTxHex: hex.encode(tx.extract()),
+    feeSats,
+    changeSats,
+    inputCount: selected.length,
+  };
+}
+
+export function buildHandleRegisterTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  handle: string;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildHandleOpReturnScript(ASSET_OPCODES.HANDLE_REGISTER, params.handle),
+    opReturnValueSats: ASSET_FEES.handleRegister,
+    fixedOutputs: [{ address: params.account.address, amountSats: ASSET_UTXO_VALUE }],
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildHandleTransferTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  handle: string;
+  ownerOutpoint: OutPointInput;
+  toAddress: string;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  if (!isValidPudimAddress(params.toAddress, params.account.network)) {
+    throw new Error('Endereço de destino inválido para esta rede.');
+  }
+  if (params.toAddress.trim() === params.account.address) {
+    throw new Error('Você já é dono deste @handle neste endereço.');
+  }
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildHandleOpReturnScript(ASSET_OPCODES.HANDLE_TRANSFER, params.handle),
+    fixedOutputs: [
+      { address: params.account.address, amountSats: ASSET_UTXO_VALUE },
+      { address: params.toAddress.trim(), amountSats: ASSET_UTXO_VALUE },
+    ],
+    requiredAssetInput: params.ownerOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildHandleAcceptTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  handle: string;
+  offerOutpoint: OutPointInput;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildHandleOpReturnScript(ASSET_OPCODES.HANDLE_ACCEPT, params.handle),
+    fixedOutputs: [{ address: params.account.address, amountSats: ASSET_UTXO_VALUE }],
+    requiredAssetInput: params.offerOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildHandleRejectTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  handle: string;
+  offerOutpoint: OutPointInput;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildHandleOpReturnScript(ASSET_OPCODES.HANDLE_REJECT, params.handle),
+    requiredAssetInput: params.offerOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildHandleCancelTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  handle: string;
+  ownerOutpoint: OutPointInput;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildHandleOpReturnScript(ASSET_OPCODES.HANDLE_CANCEL, params.handle),
+    fixedOutputs: [{ address: params.account.address, amountSats: ASSET_UTXO_VALUE }],
+    requiredAssetInput: params.ownerOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildHandleBurnTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  handle: string;
+  ownerOutpoint: OutPointInput;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildHandleOpReturnScript(ASSET_OPCODES.HANDLE_BURN, params.handle),
+    requiredAssetInput: params.ownerOutpoint,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
+}
+
+export function buildProfileSetBioTx(params: {
+  account: DerivedAccount;
+  utxos: Utxo[];
+  bio: string;
+  feeRateSatPerVbyte: number;
+}): BuiltTransaction {
+  // PROFILE_SET_BIO requires vout[1] >= 10,000 sats owned by the signer, so enforce change >= 10,000.
+  return buildAssetOpTx({
+    account: params.account,
+    utxos: params.utxos,
+    opReturnScript: buildProfileBioOpReturnScript(params.bio),
+    minChangeSats: ASSET_UTXO_VALUE,
+    feeRateSatPerVbyte: params.feeRateSatPerVbyte,
+  });
 }

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getBip84Path, isAssetOpReturnHex, PUDIM_NETWORKS } from './network.js';
+import { ASSET_OPCODES, getBip84Path, isAssetOpReturnHex, PUDIM_NETWORKS } from './network.js';
+import {
+  buildHandleOpReturnHex,
+  buildProfileBioOpReturnScript,
+  isValidHandle,
+  parseAssetOpReturnHex,
+} from './protocol.js';
 
 test('network prefixes match Pudimcoin chainparams', () => {
   assert.equal(PUDIM_NETWORKS.mainnet.bech32, 'pudim');
@@ -20,4 +26,20 @@ test('detects PDM\\0 OP_RETURN payloads', () => {
   assert.equal(isAssetOpReturnHex('6a4c5150444d00011100'), true);
   assert.equal(isAssetOpReturnHex('6a04deadbeef'), false);
   assert.equal(isAssetOpReturnHex('0014aabbccdd'), false);
+});
+
+test('encodes and parses handle and bio OP_RETURN scripts matching protocol.cpp', () => {
+  const regHex = buildHandleOpReturnHex(ASSET_OPCODES.HANDLE_REGISTER, '@Rafael_01');
+  assert.equal(regHex, '6a1050444d0001010972616661656c5f3031');
+  const parsed = parseAssetOpReturnHex(regHex);
+  assert.deepEqual(parsed, { version: 1, opcode: 1, handle: 'rafael_01' });
+
+  const bioScript = buildProfileBioOpReturnScript('Olá Pudimcoin!');
+  const bioHex = Array.from(bioScript, (b) => b.toString(16).padStart(2, '0')).join('');
+  assert.deepEqual(parseAssetOpReturnHex(bioHex), { version: 1, opcode: ASSET_OPCODES.PROFILE_SET_BIO });
+
+  assert.equal(isValidHandle('ab'), false);
+  assert.equal(isValidHandle('.abc'), false);
+  assert.equal(isValidHandle('a..b'), false);
+  assert.equal(isValidHandle('pudim_2026'), true);
 });

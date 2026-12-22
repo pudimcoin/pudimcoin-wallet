@@ -4,9 +4,13 @@ import {
   BalanceResponseSchema,
   BroadcastRequestSchema,
   BroadcastResponseSchema,
+  CheckHandleResponseSchema,
   HandleParamSchema,
+  HandleStateResponseSchema,
   HistoryResponseSchema,
+  ProfileResponseSchema,
   ResolveHandleResponseSchema,
+  SearchUsersResponseSchema,
   StatusResponseSchema,
   UtxosResponseSchema,
 } from '@pudimcoin/shared';
@@ -107,6 +111,90 @@ export function registerRoutes(
     return ResolveHandleResponseSchema.parse({
       handle: `@${parsed.data.handle}`,
       address: rec?.active ? rec.address : null,
+    });
+  });
+
+  app.get('/api/handle/:handle/check', async (req, reply) => {
+    const raw = (req.params as { handle?: string }).handle ?? '';
+    const cleaned = raw.trim().replace(/^@/, '').toLowerCase();
+    if (cleaned.length === 0 || cleaned.length > 40) {
+      return reply.status(400).send({ error: 'Invalid handle', code: 'BAD_HANDLE' });
+    }
+    const res = await rpc.checkHandle(cleaned);
+    return CheckHandleResponseSchema.parse({
+      handle: `@${res.normalized}`,
+      normalized: res.normalized,
+      valid: res.valid,
+      available: res.available,
+      burnFeeSats: BigInt(Math.round(res.burn_fee * 100_000_000)).toString(),
+    });
+  });
+
+  app.get('/api/address/:address/handles', async (req, reply) => {
+    const parsed = AddressParamSchema.safeParse(req.params);
+    if (!parsed.success) return reply.status(400).send({ error: 'Invalid address', code: 'BAD_ADDRESS' });
+
+    const { address } = parsed.data;
+    const valid = await rpc.validateAddress(address).catch(() => false);
+    if (!valid) return reply.status(400).send({ error: 'Invalid Pudimcoin address', code: 'BAD_ADDRESS' });
+
+    const profile = await rpc.getProfile(address);
+    const offers = indexer.getAddressHandleOffers(address);
+
+    let owned = null;
+    if (profile?.handle) {
+      const hRec = await rpc.getHandle(profile.handle);
+      if (hRec?.active) {
+        owned = {
+          handle: hRec.handle,
+          name: hRec.name,
+          txid: hRec.txid,
+          vout: hRec.vout,
+          scriptPubKeyHex: indexer.getUtxoScriptHex(hRec.txid, hRec.vout),
+          registeredHeight: hRec.registered_height,
+          updatedHeight: hRec.updated_height,
+          hasOutgoingOffer: offers.outgoingOffer?.name === hRec.name,
+        };
+      }
+    }
+
+    return HandleStateResponseSchema.parse({
+      address,
+      owned,
+      incomingOffers: offers.incomingOffers,
+      outgoingOffer: offers.outgoingOffer,
+    });
+  });
+
+  app.get('/api/profile/:query', async (req, reply) => {
+    const query = ((req.params as { query?: string }).query ?? '').trim();
+    if (!query || query.length > 100) {
+      return reply.status(400).send({ error: 'Invalid profile query', code: 'BAD_QUERY' });
+    }
+    const profile = await rpc.getProfile(query);
+    if (!profile) {
+      return reply.status(404).send({ error: 'Profile not found', code: 'NOT_FOUND' });
+    }
+    return ProfileResponseSchema.parse({
+      address: profile.address,
+      handle: profile.handle && profile.handle.length > 0 ? profile.handle : null,
+      bio: profile.bio ?? '',
+      bioUpdatedHeight: profile.bio_updated_height ?? 0,
+      nftCount: profile.nft_count ?? 0,
+    });
+  });
+
+  app.get('/api/users/search', async (req) => {
+    const q = ((req.query as { q?: string }).q ?? '').trim().slice(0, 100);
+    const users = await rpc.searchUsers(q, 30);
+    return SearchUsersResponseSchema.parse({
+      query: q,
+      users: users.map((u) => ({
+        handle: u.handle && u.handle.length > 0 ? u.handle : null,
+        address: u.address,
+        bio: u.bio ?? '',
+        nftCount: u.nft_count ?? 0,
+      })),
     });
   });
 
