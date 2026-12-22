@@ -211,6 +211,12 @@ export const MarketListingsResponseSchema = z.object({
   listings: z.array(MarketListingItemSchema),
 });
 
+export const MediaUploadResponseSchema = z.object({
+  uri: z.string().url(),
+  sha256: HexHashSchema,
+  sizeBytes: z.number().int().nonnegative(),
+});
+
 export const ApiErrorSchema = z.object({
   error: z.string(),
   code: z.string().optional(),
@@ -236,3 +242,4 @@ export type NftItem = z.infer<typeof NftItemSchema>;
 export type MarketListingItem = z.infer<typeof MarketListingItemSchema>;
 export type MyNftsResponse = z.infer<typeof MyNftsResponseSchema>;
 export type MarketListingsResponse = z.infer<typeof MarketListingsResponseSchema>;
+export type MediaUploadResponse = z.infer<typeof MediaUploadResponseSchema>;

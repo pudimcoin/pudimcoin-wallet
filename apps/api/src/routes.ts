@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import {
   AddressParamSchema,
@@ -9,6 +11,7 @@ import {
   HandleStateResponseSchema,
   HistoryResponseSchema,
   MarketListingsResponseSchema,
+  MediaUploadResponseSchema,
   MyNftsResponseSchema,
   ProfileResponseSchema,
   ResolveHandleResponseSchema,
@@ -19,6 +22,7 @@ import {
 import type { AppEnv } from './env.js';
 import type { WalletEventHub } from './events.js';
 import type { ChainIndexer } from './indexer.js';
+import { fetchSafeExternalMedia, isAllowedInlineMime, MAX_MEDIA_BYTES, uploadToCatbox } from './media.js';
 import { RpcError, type PudimRpcClient } from './rpc.js';
 
 export function registerRoutes(
@@ -279,6 +283,77 @@ export function registerRoutes(
       };
     });
     return MarketListingsResponseSchema.parse({ listings });
+  });
+
+  app.get('/api/media', async (req, reply) => {
+    const rawUrl = ((req.query as { url?: string }).url ?? '').trim();
+    if (!rawUrl || rawUrl.length > 300) {
+      return reply.status(400).send({ error: 'Invalid media url', code: 'BAD_URL' });
+    }
+
+    let upstream: Response;
+    try {
+      const range = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      upstream = await fetchSafeExternalMedia(rawUrl, range);
+    } catch (err) {
+      return reply.status(400).send({ error: err instanceof Error ? err.message : 'Blocked media URL', code: 'MEDIA_BLOCKED' });
+    }
+
+    if (!upstream.ok && upstream.status !== 206) {
+      return reply.status(502).send({ error: 'Media host unavailable', code: 'MEDIA_FETCH_FAILED' });
+    }
+
+    const contentLength = Number(upstream.headers.get('content-length') ?? '0');
+    if (contentLength > MAX_MEDIA_BYTES) {
+      return reply.status(413).send({ error: 'Media exceeds 200 MB limit', code: 'MEDIA_TOO_LARGE' });
+    }
+
+    const safeMime = isAllowedInlineMime(upstream.headers.get('content-type'));
+    if (!safeMime) {
+      return reply.status(415).send({ error: 'Unsupported media type for inline preview', code: 'UNSUPPORTED_MEDIA' });
+    }
+
+    reply.header('content-type', safeMime);
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('content-disposition', 'inline');
+    reply.header('cache-control', 'public, max-age=86400');
+    const acceptRanges = upstream.headers.get('accept-ranges');
+    const contentRange = upstream.headers.get('content-range');
+    if (acceptRanges) reply.header('accept-ranges', acceptRanges);
+    if (contentRange) reply.header('content-range', contentRange);
+    if (contentLength > 0) reply.header('content-length', String(contentLength));
+    reply.status(upstream.status);
+
+    if (!upstream.body) return reply.send();
+    return reply.send(Readable.fromWeb(upstream.body as unknown as import('node:stream/web').ReadableStream));
+  });
+
+  app.post('/api/media/upload', async (req, reply) => {
+    const file = await req.file();
+    if (!file) {
+      return reply.status(400).send({ error: 'Nenhum arquivo enviado.', code: 'NO_FILE' });
+    }
+    const buf = await file.toBuffer();
+    if (buf.length === 0) {
+      return reply.status(400).send({ error: 'Arquivo vazio.', code: 'EMPTY_FILE' });
+    }
+    if (buf.length > MAX_MEDIA_BYTES) {
+      return reply.status(413).send({ error: 'Arquivo excede o limite de 200 MB.', code: 'FILE_TOO_LARGE' });
+    }
+    const sha256 = createHash('sha256').update(buf).digest('hex');
+    try {
+      const uri = await uploadToCatbox({
+        data: buf,
+        filename: file.filename,
+        mimeType: file.mimetype,
+      });
+      return MediaUploadResponseSchema.parse({ uri, sha256, sizeBytes: buf.length });
+    } catch (err) {
+      return reply.status(502).send({
+        error: err instanceof Error ? err.message : 'Falha no upload para o Catbox.',
+        code: 'UPLOAD_FAILED',
+      });
+    }
   });
 
   app.get('/api/address/:address/events', async (req, reply) => {

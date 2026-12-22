@@ -5,6 +5,7 @@ import {
   HandleStateResponseSchema,
   HistoryResponseSchema,
   MarketListingsResponseSchema,
+  MediaUploadResponseSchema,
   MyNftsResponseSchema,
   ProfileResponseSchema,
   ResolveHandleResponseSchema,
@@ -17,6 +18,7 @@ import {
   type HandleStateResponse,
   type HistoryResponse,
   type MarketListingsResponse,
+  type MediaUploadResponse,
   type MyNftsResponse,
   type ProfileResponse,
   type ResolveHandleResponse,
@@ -85,6 +87,23 @@ export const walletApi = {
   },
   getMarketplace(): Promise<MarketListingsResponse> {
     return requestJson('/marketplace', MarketListingsResponseSchema);
+  },
+  async uploadMedia(file: File): Promise<MediaUploadResponse> {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${API_BASE}/media/upload`, {
+      method: 'POST',
+      body: form,
+    });
+    const data: unknown = await res.json().catch(() => ({ error: 'Resposta inválida do servidor.' }));
+    if (!res.ok) {
+      const errMsg =
+        typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'string'
+          ? data.error
+          : `Erro HTTP ${res.status}`;
+      throw new Error(errMsg);
+    }
+    return MediaUploadResponseSchema.parse(data);
   },
   broadcast(rawTxHex: string): Promise<BroadcastResponse> {
     return requestJson('/tx/broadcast', BroadcastResponseSchema, {

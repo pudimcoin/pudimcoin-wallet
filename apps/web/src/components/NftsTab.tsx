@@ -54,10 +54,12 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
 
   const [mintName, setMintName] = useState('');
   const [mintDesc, setMintDesc] = useState('');
+  const [mintSource, setMintSource] = useState<'catbox' | 'link'>('catbox');
   const [mintUri, setMintUri] = useState('');
   const [mintHash, setMintHash] = useState('');
   const [mintColId, setMintColId] = useState('');
   const [mintTo, setMintTo] = useState('');
+  const [uploading, setUploading] = useState(false);
 
   const [transferTo, setTransferTo] = useState('');
   const [newUri, setNewUri] = useState('');
@@ -104,6 +106,27 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
       setError(null);
     } catch {
       setError('Não foi possível calcular o SHA-256 do arquivo.');
+    }
+  }
+
+  async function handleCatboxUpload(file: File | null) {
+    if (!file) return;
+    if (file.size > 200 * 1024 * 1024) {
+      setError('O arquivo excede o limite de 200 MB do Catbox.');
+      return;
+    }
+    setUploading(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const uploaded = await walletApi.uploadMedia(file);
+      setMintUri(uploaded.uri);
+      setMintHash(uploaded.sha256);
+      setSuccess('Arquivo enviado para o Catbox e hash SHA-256 preenchida automaticamente!');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha no upload para o Catbox.');
+    } finally {
+      setUploading(false);
     }
   }
 
@@ -238,15 +261,42 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
                 ))}
               </select>
             )}
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                variant={mintSource === 'catbox' ? 'primary' : 'secondary'}
+                onClick={() => setMintSource('catbox')}
+              >
+                Upload Catbox (200 MB)
+              </Button>
+              <Button
+                variant={mintSource === 'link' ? 'primary' : 'secondary'}
+                onClick={() => setMintSource('link')}
+              >
+                Informar link
+              </Button>
+            </div>
+            {mintSource === 'catbox' ? (
+              <label className="block rounded-xl border border-dashed border-stone-300 bg-stone-50 p-3 text-xs text-stone-600 dark:border-stone-700 dark:bg-stone-800/50 dark:text-stone-400">
+                Selecione um arquivo (imagem, GIF, áudio ou outro, máx. 200 MB):
+                <input
+                  type="file"
+                  disabled={uploading}
+                  onChange={(e) => void handleCatboxUpload(e.target.files?.[0] ?? null)}
+                  className="mt-1.5 block w-full text-xs"
+                />
+                {uploading && <p className="mt-1.5 font-medium text-amber-700 dark:text-amber-400">Enviando para o Catbox...</p>}
+              </label>
+            ) : (
+              <label className="block text-xs text-stone-500 dark:text-stone-400">
+                Calcular SHA-256 de um arquivo local (opcional):
+                <input
+                  type="file"
+                  onChange={(e) => void handleFileHash(e.target.files?.[0] ?? null)}
+                  className="mt-1 block w-full text-xs"
+                />
+              </label>
+            )}
             <input className={INPUT_CLASS} placeholder="Link do arquivo (https://... ou ipfs://...)" value={mintUri} onChange={(e) => setMintUri(e.target.value)} />
-            <label className="block text-xs text-stone-500 dark:text-stone-400">
-              Calcular SHA-256 de um arquivo local (opcional — o arquivo não sai do seu aparelho):
-              <input
-                type="file"
-                onChange={(e) => void handleFileHash(e.target.files?.[0] ?? null)}
-                className="mt-1 block w-full text-xs"
-              />
-            </label>
             <input
               className={`${INPUT_CLASS} font-mono text-xs`}
               placeholder="Hash SHA-256 (64 caracteres hex)"

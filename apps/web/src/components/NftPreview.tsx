@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { File, Music } from 'lucide-react';
 
 function normalizeSafeMediaUrl(uri: string): string | null {
@@ -15,6 +16,12 @@ function normalizeSafeMediaUrl(uri: string): string | null {
   }
 }
 
+export function getProxiedMediaUrl(uri: string): string | null {
+  const safe = normalizeSafeMediaUrl(uri);
+  if (!safe) return null;
+  return `/api/media?url=${encodeURIComponent(safe)}`;
+}
+
 function getMediaKind(uri: string): 'image' | 'audio' | 'file' {
   const clean = uri.split('?')[0]?.split('#')[0]?.toLowerCase() ?? '';
   if (/\.(png|jpe?g|gif|webp|bmp)$/.test(clean)) return 'image';
@@ -29,10 +36,11 @@ interface NftPreviewProps {
 }
 
 export function NftPreview({ uri, alt, className = '' }: NftPreviewProps) {
-  const safeUrl = normalizeSafeMediaUrl(uri);
+  const [failed, setFailed] = useState(false);
+  const proxiedUrl = getProxiedMediaUrl(uri);
   const kind = getMediaKind(uri);
 
-  if (!safeUrl || kind === 'file') {
+  if (!proxiedUrl || kind === 'file' || failed) {
     return (
       <div
         className={`flex aspect-square w-full items-center justify-center rounded-xl bg-stone-100 text-stone-400 dark:bg-stone-800 dark:text-stone-500 ${className}`}
@@ -48,7 +56,7 @@ export function NftPreview({ uri, alt, className = '' }: NftPreviewProps) {
         className={`flex aspect-square w-full flex-col items-center justify-center gap-3 rounded-xl bg-linear-to-br from-amber-100 to-stone-100 p-3 dark:from-amber-950/60 dark:to-stone-800 ${className}`}
       >
         <Music className="h-10 w-10 text-amber-700 dark:text-amber-400" />
-        <audio controls preload="none" src={safeUrl} className="w-full" />
+        <audio controls preload="none" src={proxiedUrl} onError={() => setFailed(true)} className="w-full" />
       </div>
     );
   }
@@ -58,10 +66,10 @@ export function NftPreview({ uri, alt, className = '' }: NftPreviewProps) {
       className={`relative aspect-square w-full overflow-hidden rounded-xl bg-stone-100 dark:bg-stone-800 ${className}`}
     >
       <img
-        src={safeUrl}
+        src={proxiedUrl}
         alt={alt}
         loading="lazy"
-        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
         className="h-full w-full object-cover"
       />
     </div>

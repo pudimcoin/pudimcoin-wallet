@@ -1,7 +1,9 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
+import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
+import { MAX_MEDIA_BYTES } from './media.js';
 import { loadEnv } from './env.js';
 import { WalletEventHub } from './events.js';
 import { ChainIndexer } from './indexer.js';
@@ -37,6 +39,13 @@ async function main(): Promise<void> {
   await app.register(rateLimit, {
     max: env.RATE_LIMIT_MAX,
     timeWindow: '1 minute',
+  });
+
+  await app.register(multipart, {
+    limits: {
+      fileSize: MAX_MEDIA_BYTES,
+      files: 1,
+    },
   });
 
   const rpc = new PudimRpcClient(env.PUDIM_RPC_URL, env.PUDIM_RPC_USER, env.PUDIM_RPC_PASS);
