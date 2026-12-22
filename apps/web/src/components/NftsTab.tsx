@@ -298,7 +298,7 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
         <Card>
           <h2 className="text-lg font-semibold">Criar NFT</h2>
           <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-            Taxa fixa queimada: <strong>{formatPudim(ASSET_FEES.nftMint)} PUDIM</strong>. Informe o link da mídia e a hash SHA-256 do arquivo.
+            Taxa fixa queimada: <strong>{formatPudim(ASSET_FEES.nftMint)} PUDIM</strong>. Envie um arquivo pelo Catbox ou informe um link para gerar a hash SHA-256 automaticamente.
           </p>
           <div className="mt-4 space-y-2.5">
             <input className={INPUT_CLASS} placeholder="Nome do NFT" value={mintName} onChange={(e) => setMintName(e.target.value)} />
@@ -316,56 +316,79 @@ export function NftsTab({ account, utxos, nfts, collections, feeRateSatPerVbyte,
             <div className="grid grid-cols-2 gap-2">
               <Button
                 variant={mintSource === 'catbox' ? 'primary' : 'secondary'}
-                onClick={() => setMintSource('catbox')}
+                onClick={() => {
+                  if (mintSource !== 'catbox') {
+                    setMintSource('catbox');
+                    setMintUri('');
+                    setMintHash('');
+                    setError(null);
+                    setSuccess(null);
+                  }
+                }}
               >
                 Upload Catbox (200 MB)
               </Button>
               <Button
                 variant={mintSource === 'link' ? 'primary' : 'secondary'}
-                onClick={() => setMintSource('link')}
+                onClick={() => {
+                  if (mintSource !== 'link') {
+                    setMintSource('link');
+                    setMintUri('');
+                    setMintHash('');
+                    setError(null);
+                    setSuccess(null);
+                  }
+                }}
               >
                 Informar link
               </Button>
             </div>
             {mintSource === 'catbox' ? (
-              <label className="block rounded-xl border border-dashed border-stone-300 bg-stone-50 p-3 text-xs text-stone-600 dark:border-stone-700 dark:bg-stone-800/50 dark:text-stone-400">
-                Selecione um arquivo (imagem, GIF, áudio ou outro, máx. 200 MB):
-                <input
-                  type="file"
-                  disabled={uploading}
-                  onChange={(e) => void handleCatboxUpload(e.target.files?.[0] ?? null)}
-                  className="mt-1.5 block w-full text-xs"
-                />
-                {uploading && <p className="mt-1.5 font-medium text-amber-700 dark:text-amber-400">Enviando para o Catbox...</p>}
-              </label>
+              <div className="space-y-2.5">
+                <label className="block rounded-xl border border-dashed border-stone-300 bg-stone-50 p-3 text-xs text-stone-600 dark:border-stone-700 dark:bg-stone-800/50 dark:text-stone-400">
+                  Selecione um arquivo (imagem, GIF, áudio ou outro, máx. 200 MB):
+                  <input
+                    type="file"
+                    disabled={uploading}
+                    onChange={(e) => void handleCatboxUpload(e.target.files?.[0] ?? null)}
+                    className="mt-1.5 block w-full text-xs"
+                  />
+                  {uploading && <p className="mt-1.5 font-medium text-amber-700 dark:text-amber-400">Enviando para o Catbox...</p>}
+                </label>
+                {mintUri && (
+                  <p className="truncate rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-600 dark:border-stone-800 dark:bg-stone-800/60 dark:text-stone-300">
+                    Arquivo enviado: <span className="font-mono">{mintUri}</span>
+                  </p>
+                )}
+              </div>
             ) : (
-              <p className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-600 dark:border-stone-800 dark:bg-stone-800/50 dark:text-stone-400">
-                O servidor baixa o arquivo (limite de <strong>500 MB</strong>) para gerar a hash SHA-256. Acima de 500 MB, crie o NFT pelo <strong>Pudimcoin Core</strong>.
-              </p>
-            )}
-            <div className={mintSource === 'link' ? 'flex gap-2' : ''}>
-              <input
-                className={INPUT_CLASS}
-                placeholder="Link do arquivo (https://... ou ipfs://...)"
-                value={mintUri}
-                onChange={(e) => {
-                  setMintUri(e.target.value);
-                  if (mintSource === 'link') setMintHash('');
-                }}
-              />
-              {mintSource === 'link' && (
-                <Button
-                  variant="secondary"
-                  className="shrink-0 whitespace-nowrap"
-                  disabled={hashing || busy || !mintUri.trim()}
-                  onClick={() => void handleServerHash()}
-                >
-                  {hashing ? 'Calculando...' : 'Gerar hash'}
-                </Button>
-              )}
-            </div>
-            {hashing && hashProgress && (
-              <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{hashProgress}</p>
+              <div className="space-y-2.5">
+                <p className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-600 dark:border-stone-800 dark:bg-stone-800/50 dark:text-stone-400">
+                  O servidor baixa o arquivo (limite de <strong>500 MB</strong>) para gerar a hash SHA-256. Acima de 500 MB, crie o NFT pelo <strong>Pudimcoin Core</strong>.
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    className={INPUT_CLASS}
+                    placeholder="Link do arquivo (https://... ou ipfs://...)"
+                    value={mintUri}
+                    onChange={(e) => {
+                      setMintUri(e.target.value);
+                      setMintHash('');
+                    }}
+                  />
+                  <Button
+                    variant="secondary"
+                    className="shrink-0 whitespace-nowrap"
+                    disabled={hashing || busy || !mintUri.trim()}
+                    onClick={() => void handleServerHash()}
+                  >
+                    {hashing ? 'Calculando...' : 'Gerar hash'}
+                  </Button>
+                </div>
+                {hashing && hashProgress && (
+                  <p className="text-xs font-medium text-amber-700 dark:text-amber-400">{hashProgress}</p>
+                )}
+              </div>
             )}
             <input
               className={`${INPUT_CLASS} bg-stone-50 font-mono text-xs text-stone-600 dark:bg-stone-800/60 dark:text-stone-300`}
