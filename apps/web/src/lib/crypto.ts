@@ -1,3 +1,7 @@
+import { gcm } from '@noble/ciphers/aes';
+import { pbkdf2Async } from '@noble/hashes/pbkdf2';
+import { sha256 } from '@noble/hashes/sha256';
+
 const DB_NAME = 'pudimcoin-wallet-vault';
 const STORE_NAME = 'vault';
 const RECORD_KEY = 'primary';
@@ -10,6 +14,10 @@ export interface EncryptedVault {
   ciphertextB64: string;
   iterations: number;
   createdAt: number;
+}
+
+function getSubtle(): SubtleCrypto | null {
+  return typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle ? globalThis.crypto.subtle : null;
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -25,10 +33,20 @@ function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-async function deriveKey(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<CryptoKey> {
+async function deriveKeyBytes(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const enc = new TextEncoder().encode(password);
+  return pbkdf2Async(sha256, enc, salt, { c: iterations, dkLen: 32 });
+}
+
+async function deriveWebCryptoKey(
+  subtle: SubtleCrypto,
+  password: string,
+  salt: Uint8Array<ArrayBuffer>,
+  iterations: number,
+): Promise<CryptoKey> {
   const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
+  const baseKey = await subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return subtle.deriveKey(
     { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
     baseKey,
     { name: 'AES-GCM', length: 256 },
@@ -53,9 +71,17 @@ function openVaultDb(): Promise<IDBDatabase> {
 export async function saveEncryptedMnemonic(mnemonic: string, password: string): Promise<EncryptedVault> {
   const salt = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(16)));
   const iv = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(12)));
-  const key = await deriveKey(password, salt, PBKDF2_ITERATIONS);
   const plaintext = new TextEncoder().encode(mnemonic);
-  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext));
+  const subtle = getSubtle();
+  const ciphertext = subtle
+    ? new Uint8Array(
+        await subtle.encrypt(
+          { name: 'AES-GCM', iv },
+          await deriveWebCryptoKey(subtle, password, salt, PBKDF2_ITERATIONS),
+          plaintext,
+        ),
+      )
+    : gcm(await deriveKeyBytes(password, salt, PBKDF2_ITERATIONS), iv).encrypt(plaintext);
 
   const vault: EncryptedVault = {
     version: 1,
@@ -93,8 +119,16 @@ export async function decryptMnemonic(vault: EncryptedVault, password: string): 
   const salt = fromBase64(vault.saltB64);
   const iv = fromBase64(vault.ivB64);
   const ciphertext = fromBase64(vault.ciphertextB64);
-  const key = await deriveKey(password, salt, vault.iterations);
-  const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+  const subtle = getSubtle();
+  const plaintext = subtle
+    ? new Uint8Array(
+        await subtle.decrypt(
+          { name: 'AES-GCM', iv },
+          await deriveWebCryptoKey(subtle, password, salt, vault.iterations),
+          ciphertext,
+        ),
+      )
+    : gcm(await deriveKeyBytes(password, salt, vault.iterations), iv).decrypt(ciphertext);
   return new TextDecoder().decode(plaintext);
 }
 
