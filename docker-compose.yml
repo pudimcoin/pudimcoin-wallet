@@ -8,7 +8,7 @@ services:
       PORT: 3001
       HOST: 0.0.0.0
       PUDIM_NETWORK: ${PUDIM_NETWORK:-mainnet}
-      PUDIM_RPC_URL: ${PUDIM_RPC_URL:-http://host.docker.internal:9332}
+      PUDIM_RPC_URL: ${PUDIM_RPC_URL:-http://host.docker.internal:8332}
       PUDIM_RPC_USER: ${PUDIM_RPC_USER:?Defina PUDIM_RPC_USER no .env}
       PUDIM_RPC_PASS: ${PUDIM_RPC_PASS:?Defina PUDIM_RPC_PASS no .env}
       SQLITE_PATH: /app/data/wallet-index.db
